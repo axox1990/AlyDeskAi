@@ -258,8 +258,22 @@ impl<D: Driver> Action<'_, D> {
         }
         let dx = f64::from(to.0) - f64::from(from.0);
         let dy = f64::from(to.1) - f64::from(from.1);
-        let duration_ms = (90.0 + 0.20 * dx.hypot(dy)).clamp(90.0, 220.0).round() as u64;
-        let steps = (duration_ms * 60).div_ceil(1000).max(1);
+        let distance = dx.hypot(dy);
+        let duration_ms = (90.0 + 0.20 * distance).clamp(90.0, 220.0).round() as u64;
+        // 120 Hz sampling: same total duration, twice the motion
+        // resolution, so the path reads as a hand moving a mouse on a
+        // high-refresh display instead of stepping at 60 Hz.
+        let steps = (duration_ms * 120).div_ceil(1000).max(1);
+        // Slight perpendicular bow, as in real pointing movements: the
+        // hand rarely travels in a ruler-straight line. Capped so the
+        // path never wanders into neighbouring UI, and signed by the
+        // travel direction so repeated moves look consistent.
+        let bow = (distance * 0.06).min(18.0);
+        let (perp_x, perp_y) = if distance > 0.0 {
+            (-dy / distance, dx / distance)
+        } else {
+            (0.0, 0.0)
+        };
         let started = Instant::now();
         let mut last = from;
         for i in 1..=steps {
@@ -275,10 +289,14 @@ impl<D: Driver> Action<'_, D> {
             }
 
             let t = i as f64 / steps as f64;
-            let eased = 1.0 - (1.0 - t).powi(2);
+            // Minimum-jerk S-curve (10t^3 - 15t^4 + 6t^5): zero velocity
+            // and acceleration at both ends, the profile human pointing
+            // actually follows, unlike ease-out's instant full speed.
+            let eased = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+            let arc = bow * (std::f64::consts::PI * t).sin();
             let point = (
-                (f64::from(from.0) + dx * eased).round() as i32,
-                (f64::from(from.1) + dy * eased).round() as i32,
+                (f64::from(from.0) + dx * eased + perp_x * arc).round() as i32,
+                (f64::from(from.1) + dy * eased + perp_y * arc).round() as i32,
             );
             if point == last || point == to {
                 continue;
@@ -324,6 +342,13 @@ impl<D: Driver> Action<'_, D> {
                     }
                     self.driver.click_count(i);
                     self.set(Held::Button(*button), true)?;
+                    // Human dwell between press and release. Back-to-back
+                    // down/up in the same millisecond is both robotic
+                    // and dropped by some apps' debounce; 35 ms sits
+                    // inside the normal human click range without
+                    // slowing multi-clicks perceptibly.
+                    self.wait_until(Instant::now() + Duration::from_millis(35))
+                        .await?;
                     self.set(Held::Button(*button), false)?;
                 }
                 self.driver.click_count(0);

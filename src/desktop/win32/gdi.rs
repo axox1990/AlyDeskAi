@@ -151,32 +151,57 @@ impl Dib {
 
     pub(super) fn capture(bounds: Rect) -> io::Result<RgbaImage> {
         let _pixels = PhysicalPixels::enter()?;
-        let dib = Self::new(bounds.width, bounds.height)?;
-        let mut data = unsafe {
-            if BitBlt(
-                dib.dc,
-                0,
-                0,
-                bounds.width as i32,
-                bounds.height as i32,
-                dib.screen,
-                bounds.x,
-                bounds.y,
-                SRCCOPY | CAPTUREBLT,
-            ) == 0
-                || GdiFlush() == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            // GdiFlush guarantees the blit is complete before CPU access.
-            std::slice::from_raw_parts(dib.bits, dib.len).to_vec()
-        };
-        for pixel in data.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
+        // Reuse the screen/memory DCs and DIB section across captures on
+        // this thread: allocating them per frame was pure overhead in the
+        // observe loop. The cache is keyed by size and rebuilt whenever
+        // the capture geometry changes (display attach/detach, resize).
+        thread_local! {
+            static CACHED: std::cell::RefCell<Option<(u32, u32, Dib)>> =
+                const { std::cell::RefCell::new(None) };
         }
-        RgbaImage::from_raw(bounds.width, bounds.height, data)
-            .ok_or_else(|| io::Error::other("Invalid DIB dimensions"))
+        CACHED.with(|cached| {
+            let mut cached = cached.borrow_mut();
+            let stale = cached
+                .as_ref()
+                .is_none_or(|(w, h, _)| *w != bounds.width || *h != bounds.height);
+            if stale {
+                *cached = Some((
+                    bounds.width,
+                    bounds.height,
+                    Self::new(bounds.width, bounds.height)?,
+                ));
+            }
+            let dib = &mut cached.as_mut().unwrap().2;
+            let data = unsafe {
+                if BitBlt(
+                    dib.dc,
+                    0,
+                    0,
+                    bounds.width as i32,
+                    bounds.height as i32,
+                    dib.screen,
+                    bounds.x,
+                    bounds.y,
+                    SRCCOPY | CAPTUREBLT,
+                ) == 0
+                    || GdiFlush() == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                // GdiFlush guarantees the blit is complete before CPU
+                // access. Swap BGRA->RGBA in place in the DIB (the next
+                // BitBlt overwrites it anyway), then make the single
+                // unavoidable copy into the owned image buffer.
+                let pixels = std::slice::from_raw_parts_mut(dib.bits, dib.len);
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                    pixel[3] = 255;
+                }
+                pixels.to_vec()
+            };
+            RgbaImage::from_raw(bounds.width, bounds.height, data)
+                .ok_or_else(|| io::Error::other("Invalid DIB dimensions"))
+        })
     }
 }
 

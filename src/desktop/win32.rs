@@ -225,11 +225,32 @@ impl Driver for Win32Desktop {
     }
 
     async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
-        for (index, ch) in text.chars().enumerate() {
-            if index > 0 {
-                tokio::time::sleep(TEXT_CHAR_GAP).await;
+        // Adaptive pacing: Win11 Notepad drops/repeats characters from
+        // VK_PACKET bursts, so it keeps the proven per-character gap.
+        // Everywhere else, batch 8 characters per SendInput with a
+        // short gap between batches — roughly 4x faster typing that
+        // still reads as a fast human typist, not a paste.
+        let notepad = self
+            .active_window()
+            .ok()
+            .flatten()
+            .and_then(|window| window.app)
+            .is_some_and(|class| class.eq_ignore_ascii_case("Notepad"));
+        if notepad {
+            for (index, ch) in text.chars().enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(TEXT_CHAR_GAP).await;
+                }
+                input::type_char(ch)?;
             }
-            input::type_char(ch)?;
+            return Ok(());
+        }
+        let chars: Vec<char> = text.chars().collect();
+        for (index, batch) in chars.chunks(8).enumerate() {
+            if index > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            input::type_batch(&batch.iter().collect::<String>())?;
         }
         Ok(())
     }

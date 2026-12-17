@@ -69,11 +69,44 @@ fn absolute(pixel: i32, origin: i32, extent: u32) -> Result<i32, DesktopError> {
     Ok(((2 * offset + 1) * 32768 / i64::from(extent)) as i32)
 }
 
-pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
+/// Virtual-desktop bounds, cached briefly. A 120 Hz glide used to call
+/// GetSystemMetrics (plus a DPI-context switch) for every motion sample;
+/// the layout cannot change meaningfully inside 250 ms, and a stale
+/// cache is detected and refreshed below if a coordinate falls outside.
+fn workspace_cached() -> Result<Rect, DesktopError> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Rect)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap();
+    if let Some((at, bounds)) = *cache
+        && at.elapsed() < Duration::from_millis(250)
+    {
+        return Ok(bounds);
+    }
     let bounds = gdi::workspace().map_err(backend)?;
+    *cache = Some((Instant::now(), bounds));
+    Ok(bounds)
+}
+
+pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
+    let bounds = workspace_cached()?;
+    let point = absolute(x, bounds.x, bounds.width)
+        .and_then(|ax| absolute(y, bounds.y, bounds.height).map(|ay| (ax, ay)));
+    let (ax, ay) = match point {
+        Ok(point) => point,
+        Err(_) => {
+            // Possibly a stale cache after a display change: refresh
+            // once and retry before reporting the coordinate invalid.
+            let bounds = gdi::workspace().map_err(backend)?;
+            (
+                absolute(x, bounds.x, bounds.width)?,
+                absolute(y, bounds.y, bounds.height)?,
+            )
+        }
+    };
     mouse(
-        absolute(x, bounds.x, bounds.width)?,
-        absolute(y, bounds.y, bounds.height)?,
+        ax,
+        ay,
         0,
         MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE,
     )
@@ -189,6 +222,23 @@ pub(super) fn key(key: &str, pressed: bool) -> Result<(), DesktopError> {
 
 pub(super) fn type_char(ch: char) -> Result<(), DesktopError> {
     send(unicode_pairs(ch, &mut [INPUT::default(); 4]))
+}
+
+/// Send a run of characters in one `SendInput` call. Each character is
+/// still a tagged Unicode down/up pair; batching only removes the
+/// per-character syscall and sleep overhead. Callers keep a gap between
+/// batches (and fall back to per-character pacing for apps known to
+/// drop VK_PACKET bursts, e.g. Win11 Notepad).
+pub(super) fn type_batch(text: &str) -> Result<(), DesktopError> {
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        let mut buffer = [INPUT::default(); 4];
+        inputs.extend_from_slice(unicode_pairs(ch, &mut buffer));
+    }
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    send(&inputs)
 }
 
 fn unicode_pairs(ch: char, inputs: &mut [INPUT; 4]) -> &[INPUT] {
