@@ -5,7 +5,7 @@ pub mod support;
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use musadesk::{
     control::{
         Action, ControlHandle, ResultMsg, SessionEvent, SessionState, Update, start_control,
     },

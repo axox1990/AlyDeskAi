@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use deskdive::{
+use musadesk::{
     audio::{AudioBackend, MockAudio},
     desktop::*,
     overlay::*,
@@ -478,7 +478,7 @@ fn audio_tool(dir: &tempfile::TempDir, name: &str, script: &str) -> std::path::P
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn alsa_utils_stream_via_null_devices() {
-    use deskdive::audio::LinuxAudio;
+    use musadesk::audio::LinuxAudio;
     if ["arecord", "aplay"].iter().any(|name| {
         std::process::Command::new(name)
             .arg("--version")
@@ -515,7 +515,7 @@ async fn alsa_utils_stream_via_null_devices() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn linux_pcm_frames_and_flush_interrupt_a_live_subprocess() {
-    use deskdive::audio::LinuxAudio;
+    use musadesk::audio::LinuxAudio;
     use std::{fs, path::Path};
     let dir = tempfile::tempdir().unwrap();
     let recorder = audio_tool(
@@ -567,13 +567,13 @@ mod wayland_tests {
 
     #[tokio::test]
     async fn live_wayland_read_only_smoke() {
-        if !deskdive::session::wayland_reachable() {
+        if !musadesk::session::wayland_reachable() {
             eprintln!("Skipping Wayland smoke: no compositor answers on WAYLAND_DISPLAY.");
             return;
         }
-        let tool = deskdive::desktop::wayland::CaptureTool::detect();
+        let tool = musadesk::desktop::wayland::CaptureTool::detect();
         let mut commands: Vec<&str> = tool.command().into_iter().collect();
-        if tool == deskdive::desktop::wayland::CaptureTool::KWin {
+        if tool == musadesk::desktop::wayland::CaptureTool::KWin {
             // The test binary is not named deskdive, so KWin ScreenShot2
             // refuses it and the backend falls back to spectacle.
             commands.push("spectacle");
@@ -588,7 +588,7 @@ mod wayland_tests {
                 return;
             }
         }
-        let d = desktop_for(deskdive::session::Session::Wayland).unwrap();
+        let d = desktop_for(musadesk::session::Session::Wayland).unwrap();
         let o = d
             .observe(CaptureRequest {
                 monitor_id: None,
@@ -609,7 +609,7 @@ mod wayland_tests {
 #[cfg(target_os = "linux")]
 mod x11_tests {
     use super::*;
-    use deskdive::desktop::x11::XInputSources;
+    use musadesk::desktop::x11::XInputSources;
     use x11rb::{
         connection::Connection,
         protocol::{
@@ -668,11 +668,11 @@ mod x11_tests {
     async fn live_display_read_only_smoke() {
         // Reachable, not merely set: XWayland exports DISPLAY, and a stale one
         // outlives its server. Wayland desktops are covered by their own test.
-        if !deskdive::session::x11_reachable() {
+        if !musadesk::session::x11_reachable() {
             eprintln!("Skipping X11 display smoke: no X server answers on DISPLAY.");
             return;
         }
-        let d = desktop_for(deskdive::session::Session::X11).unwrap();
+        let d = desktop_for(musadesk::session::Session::X11).unwrap();
         let o = d
             .observe(CaptureRequest {
                 monitor_id: None,

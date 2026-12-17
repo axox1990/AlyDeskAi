@@ -1,14 +1,8 @@
-<div align="center">
+# MusaDesk
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/deskdive-logo-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="assets/deskdive-logo-light.png">
-  <img alt="DeskDive" src="assets/deskdive-logo-light.png" width="320">
-</picture>
+> **Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you to the original author for the excellent foundation.** MusaDesk is a fork that started from DeskDive, with the goal of taking it to a much higher level on **Windows 11**: fast, human-like mouse and keyboard control with a strong, quick AI reaction loop. Original MIT OR Apache-2.0 licensing and copyright notices are preserved.
 
-# DeskDive
-
-**~17 MB native Rust open-source alternative to OpenAI Skydive. Millisecond local clicks with any model.**
+**Native Rust desktop control agent for Windows 11 (also Linux/macOS). Millisecond local clicks with any model.**
 
 <p>
   English |
@@ -23,7 +17,7 @@
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#models-and-cost">Models &amp; Cost</a> ·
-  <a href="#use-deskdive-from-coding-agents-mcp">MCP</a> ·
+  <a href="#use-musadesk-from-coding-agents-mcp">MCP</a> ·
   <a href="#safety-and-what-leaves-your-computer">Safety</a> ·
   <a href="#measured-benchmarks">Benchmarks</a> ·
   <a href="#faq">FAQ</a>
@@ -54,7 +48,7 @@
 
 DeskDive compiles to a single **~17 MB** native Rust binary with no Electron or Chromium shell. Local desktop operations run in milliseconds: **under 6 ms** 1080p capture (`5.74 ms` p50), **10–15 ms** real-desktop clicks and emergency stop (`10.74 ms`), **49 ms/step (~20 actions/sec)** full desktop control loops, and **under 25 ms/step (~40 steps/sec)** local GPU pointer control with `Dexter-1-0.8B` on an RTX 4090.
 
-Bring **any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, local GPU workers, or any OpenAI-compatible API), or attach `deskdive mcp` straight to Claude Code, Codex, Cursor, or OpenCode. Common everyday tasks:
+Bring **any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, local GPU workers, or any OpenAI-compatible API), or attach `musadesk mcp` straight to Claude Code, Codex, Cursor, or OpenCode. Common everyday tasks:
 
 - Ask by voice or text to inspect an open window, summarize a UI error, or fill out a form across desktop apps.
 - Point a coding agent at your live browser via MCP to reproduce a layout bug, apply a fix, and verify the rendered result.
@@ -70,7 +64,7 @@ Bring **any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, local GPU workers, o
 Paste this into Claude Code, Codex, Cursor, or OpenCode (or install the skill directly with `npx skills add lymvista/DeskDive`):
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and add the `deskdive` stdio entry from `deskdive mcp --print-config` without modifying existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `musadesk doctor --json`, and add the `deskdive` stdio entry from `musadesk mcp --print-config` without modifying existing providers or environment variables.
 ```
 
 ### Install directly or download a release binary
@@ -111,32 +105,32 @@ Direct [`v0.3.0` release](https://github.com/lymvista/DeskDive/releases/tag/v0.3
 You can inspect display/audio readiness, print your local MCP entry, and benchmark local capture with no accounts or keys:
 
 ```sh
-deskdive doctor --json
-deskdive mcp --print-config
-deskdive bench --output runs/local --json
+musadesk doctor --json
+musadesk mcp --print-config
+musadesk bench --output runs/local --json
 ```
 
 ### Connect a model and run
 
-1. Store API keys locally outside git (skip this step if using local `Ollama` + [`deskdive.example.toml`](deskdive.example.toml)):
+1. Store API keys locally outside git (skip this step if using local `Ollama` + [`musadesk.example.toml`](musadesk.example.toml)):
 
    ```sh
-   mkdir -p ~/.config/deskdive && chmod 700 ~/.config/deskdive
-   printf 'GEMINI_API_KEY=...\nDEEPSEEK_API_KEY=...\n' > ~/.config/deskdive/env
-   chmod 600 ~/.config/deskdive/env
+   mkdir -p ~/.config/musadesk && chmod 700 ~/.config/musadesk
+   printf 'GEMINI_API_KEY=...\nDEEPSEEK_API_KEY=...\n' > ~/.config/musadesk/env
+   chmod 600 ~/.config/musadesk/env
    ```
 
 2. Launch an interactive session:
 
    ```sh
    # Voice + screen session (uses Gemini 4 Live when GEMINI_API_KEY is set)
-   deskdive run
+   musadesk run
 
    # Typed session without microphone (prefers DeepSeek when DEEPSEEK_API_KEY is set)
-   deskdive run --text-only --prompt "Describe the active window."
+   musadesk run --text-only --prompt "Describe the active window."
 
    # Explicit TOML routing (Ollama, DeepSeek fast/reason, local GPU workers, or gateway router)
-   deskdive run --config deskdive.example.toml
+   musadesk run --config musadesk.example.toml
    ```
 
 ---
@@ -147,18 +141,18 @@ DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA
 
 | Use case | Recommended setup | Cost vs. Skydive (`$100–$500/mo`) | Required env / config |
 | --- | --- | --- | --- |
-| **Free & fully offline** | Local `Ollama` + local Whisper (`openai-transcribe`) + `direct` / `os` | **$0** (runs on your hardware; zero CUDA required) | Point `[profiles.*]` in [`deskdive.example.toml`](deskdive.example.toml) at `127.0.0.1` (no key needed on localhost) |
+| **Free & fully offline** | Local `Ollama` + local Whisper (`openai-transcribe`) + `direct` / `os` | **$0** (runs on your hardware; zero CUDA required) | Point `[profiles.*]` in [`musadesk.example.toml`](musadesk.example.toml) at `127.0.0.1` (no key needed on localhost) |
 | **Low-cost daily driver** | `DeepSeek` (`deepseek-chat` fast or low reasoning) + `direct` / `os` | **Pennies per hour** of typical token usage (pay-as-you-go) | `DEEPSEEK_API_KEY` |
 | **Real-time voice + screen** | `Gemini 4 Live` (`models/gemini-4-live`) + `passthrough` | **Per-minute API billing** while a live session is active | `GEMINI_API_KEY` |
 | **High-rate local GPU** | `Dexter-1-0.8B` (`24.83 ms` pointer) + `VLX-Decide-1.0-2B` | **$0** API fees (`~3.1 GiB` / `~5.7 GiB` VRAM) | Optional [`engine/dexter`](engine/dexter) & [`engine/vlx`](engine/vlx) (`OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY` for cloud planners) |
 
 ---
 
-## Use DeskDive from coding agents (MCP)
+## Use MusaDesk from coding agents (MCP)
 
-`deskdive mcp` exposes desktop observation, gated actions, and overlays over newline-delimited JSON-RPC on `stdin`/`stdout` (pass `deskdive mcp --headless` to keep desktop tools active without rendering the HUD pill). Run `deskdive mcp --print-config` to get your canonical binary path:
+`musadesk mcp` exposes desktop observation, gated actions, and overlays over newline-delimited JSON-RPC on `stdin`/`stdout` (pass `musadesk mcp --headless` to keep desktop tools active without rendering the HUD pill). Run `musadesk mcp --print-config` to get your canonical binary path:
 
-- **OpenCode**: Paste the `mcp.servers.deskdive` block printed by `deskdive mcp --print-config`.
+- **OpenCode**: Paste the `mcp.servers.deskdive` block printed by `musadesk mcp --print-config`.
 - **Claude Code (`.mcp.json`) / Cursor (`.cursor/mcp.json`)**:
   ```json
   { "mcpServers": { "deskdive": { "command": "/abs/path/to/deskdive", "args": ["mcp"] } } }
@@ -190,7 +184,7 @@ DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA
 
 | Mode | What leaves your computer | Sent to | When |
 | --- | --- | --- | --- |
-| `deskdive doctor` / `bench` (local) | Nothing | Local machine only | Local checks (`doctor` only TCP-probes configured model hosts) |
+| `musadesk doctor` / `bench` (local) | Nothing | Local machine only | Local checks (`doctor` only TCP-probes configured model hosts) |
 | Local `Ollama` + Whisper + `os` | Nothing | `127.0.0.1` / LAN endpoint you configure | Only during active commands |
 | Cloud turn-based (`DeepSeek` / OpenAI-compat) | HUD-excluded screenshots + text prompts/history | Configured API endpoint | Once per turn when you submit a command |
 | Live audio + screen (`Gemini 4 Live`) | Microphone PCM audio + periodic screenshots | Google Gemini Live API | Continuously while the live session is active |
@@ -204,7 +198,7 @@ DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA
 
 ![DeskDive four-step capture, planner/router, safety gate, and local executor loop](assets/deskdive-how-it-works.png)
 
-Traditional screenshot loops stall between clicks on cloud round-trips. DeskDive keeps planning swappable in [`deskdive.example.toml`](deskdive.example.toml) while running capture, OS window-focus checks, and safety gating locally in Rust.
+Traditional screenshot loops stall between clicks on cloud round-trips. DeskDive keeps planning swappable in [`musadesk.example.toml`](musadesk.example.toml) while running capture, OS window-focus checks, and safety gating locally in Rust.
 
 ---
 
@@ -220,14 +214,14 @@ Traditional screenshot loops stall between clicks on cloud round-trips. DeskDive
 | **Models** | **Any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, OpenAI-compatible APIs, optional CUDA `Dexter` / `VLX`) | OpenAI models only |
 | **Platforms** | Linux (X11 live-tested; Wayland feature-gated), Windows, and macOS | ChatGPT macOS desktop app only |
 | **Cost & limits** | Single **~17 MB** binary; $0 local or bring your own API keys | ChatGPT Pro (`$100 to $500/mo`) or Business Premium (`$125/mo`); weekly cap; personal Pro unavailable in EEA/UK/Switzerland |
-| **MCP & scripting** | Native `deskdive mcp` stdio JSON-RPC server + `doctor --json` + `bench --json` | Consumer desktop UI |
+| **MCP & scripting** | Native `musadesk mcp` stdio JSON-RPC server + `doctor --json` + `bench --json` | Consumer desktop UI |
 | **Safety controls** | Physical mouse/key takeover, double-`Escape` / `Stop` (`10.74 ms`), local `Confirm` unreachable via MCP | Managed inside the ChatGPT desktop app |
 
 ---
 
 ## Measured benchmarks
 
-Measured with `deskdive bench --output runs/...` and real-desktop captures on **Intel Core i9-14900KF (24c/32t) + NVIDIA RTX 4090 (24 GiB VRAM)** running Linux X11 (`kernel 5.15.0-204-generic`, driver `615.71.09`).
+Measured with `musadesk bench --output runs/...` and real-desktop captures on **Intel Core i9-14900KF (24c/32t) + NVIDIA RTX 4090 (24 GiB VRAM)** running Linux X11 (`kernel 5.15.0-204-generic`, driver `615.71.09`).
 
 | Measurement | Condition | Result |
 | --- | --- | --- |
@@ -257,7 +251,7 @@ Next, I am prototyping ways to cut turn-based HTTP screenshot latency (click-reg
 No. Default pointer execution (`motor = "direct"`) and verification (`verify = "os"`) run without CUDA on AMD GPUs, Apple Silicon, or CPU-only machines using DeepSeek, Gemini, or Ollama. CUDA (`--device cuda:0`) only applies if you run the optional Python workers in `engine/dexter` or `engine/vlx`.
 
 **Does DeskDive require macOS or a ChatGPT Pro subscription?**
-No. DeskDive ships standalone Linux, Windows, and macOS builds and works with local models or whichever API key you configure in `~/.config/deskdive/env` or TOML.
+No. DeskDive ships standalone Linux, Windows, and macOS builds and works with local models or whichever API key you configure in `~/.config/musadesk/env` or TOML.
 
 **Where do platform guides and contribution docs live?**
 - Platform guides: [macOS guide](docs/macos.md) · [Linux Wayland & X11 guide](docs/wayland.md) · [Website](https://lymvista.github.io/DeskDive/) · [AI crawler index `llms.txt`](llms.txt)

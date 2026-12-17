@@ -5,7 +5,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use deskdive::{
+use musadesk::{
     audio::{AudioBackend, AudioError},
     control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
     desktop::*,

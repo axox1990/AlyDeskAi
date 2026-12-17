@@ -4,7 +4,7 @@ mod grounder;
 
 use std::{process::Command, time::Duration};
 
-use deskdive::{
+use musadesk::{
     control::{Action, ResultMsg, Timings, Update},
     desktop::Receipt,
     models::{

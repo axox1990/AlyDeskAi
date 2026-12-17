@@ -5,7 +5,7 @@
 //! each candidate is probed, and the session type breaks ties.
 //!
 //! Precedence, strongest first:
-//! 1. `--session` (see [`set_requested`]) or `DESKDIVE_SESSION`
+//! 1. `--session` (see [`set_requested`]) or `MUSADESK_SESSION` (legacy `DESKDIVE_SESSION` also accepted)
 //! 2. Auto-detection, which needs no input from the user
 //! 3. A remembered answer, used only when detection is ambiguous
 //! 4. Asking the user ([`ask`]), when a terminal is available
@@ -229,7 +229,7 @@ pub fn detect_with(probe: &impl Probe) -> Detection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum How {
-    /// `--session` or `DESKDIVE_SESSION`.
+    /// `--session` or `MUSADESK_SESSION` (legacy `DESKDIVE_SESSION` also accepted).
     Requested(&'static str),
     Detected(String),
     Remembered,
@@ -347,16 +347,16 @@ pub fn resolve_with(
     if let Some(session) = requested {
         return ready(probe, session, How::Requested("--session"), wayland_built);
     }
-    if let Some(value) = probe.var("DESKDIVE_SESSION") {
+    if let Some(value) = probe.var("MUSADESK_SESSION").or_else(|| probe.var("DESKDIVE_SESSION")) {
         return match value.parse() {
             Ok(session) => ready(
                 probe,
                 session,
-                How::Requested("DESKDIVE_SESSION"),
+                How::Requested("MUSADESK_SESSION"),
                 wayland_built,
             ),
             Err(e) => Outcome::NeedsChoice {
-                reason: format!("DESKDIVE_SESSION: {e}"),
+                reason: format!("MUSADESK_SESSION: {e}"),
                 fallback: None,
             },
         };
@@ -420,14 +420,19 @@ pub fn resolve() -> Outcome {
 
 /// Where the remembered answer lives, next to the credentials file.
 pub fn remembered_path() -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join(".config/deskdive/session"))
+    Some(std::env::home_dir()?.join(".config/musadesk/session"))
 }
 
 pub fn remembered() -> Option<Session> {
-    std::fs::read_to_string(remembered_path()?)
-        .ok()?
-        .parse()
-        .ok()
+    let home = std::env::home_dir()?;
+    for dir in [".config/musadesk/session", ".config/deskdive/session"] {
+        if let Ok(text) = std::fs::read_to_string(home.join(dir)) {
+            if let Ok(session) = text.parse() {
+                return Some(session);
+            }
+        }
+    }
+    None
 }
 
 pub fn remember(session: Session) -> io::Result<PathBuf> {
@@ -442,14 +447,19 @@ pub fn remember(session: Session) -> io::Result<PathBuf> {
 
 /// Returns whether there was anything to forget.
 pub fn forget() -> io::Result<bool> {
-    let Some(path) = remembered_path() else {
+    let Some(home) = std::env::home_dir() else {
         return Ok(false);
     };
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    // Clear both the MusaDesk path and the legacy DeskDive path.
+    let mut removed = false;
+    for dir in [".config/musadesk/session", ".config/deskdive/session"] {
+        match std::fs::remove_file(home.join(dir)) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
+    Ok(removed)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -657,7 +667,7 @@ mod tests {
             resolve_with(&fake, None, None, true),
             Outcome::Ready {
                 session: Session::Wayland,
-                how: How::Requested("DESKDIVE_SESSION"),
+                how: How::Requested("MUSADESK_SESSION"),
                 ..
             }
         ));

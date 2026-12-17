@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_deskdive");
+const BIN: &str = env!("CARGO_BIN_EXE_musadesk");
 
 #[test]
 fn help_describes_all_four_commands_and_their_options() {
@@ -31,11 +31,11 @@ fn help_describes_all_four_commands_and_their_options() {
             (2..=3).contains(
                 &examples
                     .lines()
-                    .filter(|s| s.trim().starts_with("deskdive "))
+                    .filter(|s| s.trim().starts_with("musadesk "))
                     .count()
             )
         );
-        assert!(help.contains("https://lymvista.github.io/DeskDive/"));
+        assert!(help.contains("https://github.com/lymvista/DeskDive"));
         assert!(!help.contains("--demo"));
         for option in options {
             assert!(usage.contains(option), "Missing {option} in {args:?}");
@@ -60,7 +60,7 @@ fn printed_mcp_config_preserves_headless_without_starting_a_session() {
     assert!(output.stderr.is_empty());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        config["mcp"]["servers"]["deskdive"]["command"],
+        config["mcp"]["servers"]["musadesk"]["command"],
         serde_json::json!([std::fs::canonicalize(BIN).unwrap(), "mcp", "--headless"])
     );
 }
@@ -89,7 +89,7 @@ fn mcp_config_preserves_arguments_and_never_opens_the_host() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         result,
-        serde_json::json!({"mcp":{"servers":{"deskdive":{
+        serde_json::json!({"mcp":{"servers":{"musadesk":{
             "type":"local","command":[exe.canonicalize().unwrap(), "mcp", "--config", config]
         }}}})
     );
@@ -109,7 +109,7 @@ fn printed_mcp_config_keeps_the_hud_top_offset() {
     assert_eq!(output.status.code(), Some(0));
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let command: Vec<String> =
-        serde_json::from_value(config["mcp"]["servers"]["deskdive"]["command"].clone()).unwrap();
+        serde_json::from_value(config["mcp"]["servers"]["musadesk"]["command"].clone()).unwrap();
     assert_eq!(command[1..], ["mcp", "--hud-top-offset", "72"]);
 }
 
@@ -133,7 +133,7 @@ fn printed_mcp_config_keeps_the_chosen_session_and_refuses_to_forget() {
     };
     let command = |output: &std::process::Output| -> Vec<String> {
         let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        serde_json::from_value(config["mcp"]["servers"]["deskdive"]["command"].clone()).unwrap()
+        serde_json::from_value(config["mcp"]["servers"]["musadesk"]["command"].clone()).unwrap()
     };
     // Spelled loosely, stored plainly, and before `--config`.
     for (given, stored) in [("WL", "wayland"), ("x11", "x11")] {
@@ -992,11 +992,11 @@ fn picking_wayland_at_the_prompt_in_a_build_without_it_leaves_run_headless_worki
     assert!(output.contains("Which one are you using?"), "{output}");
     assert_eq!(code, Some(0), "{output}");
     assert!(output.contains("--features wayland"), "{output}");
-    let saved = home.path().join(".config/deskdive/session");
+    let saved = home.path().join(".config/musadesk/session");
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "wayland\n");
     // The hint must be something that runs: a bare `deskdive --forget-session`
     // is a usage error because a subcommand is required.
-    assert!(output.contains("deskdive run --forget-session"), "{output}");
+    assert!(output.contains("musadesk run --forget-session"), "{output}");
     let bare = Command::new(BIN).arg("--forget-session").output().unwrap();
     assert_eq!(bare.status.code(), Some(2));
     let hinted = Command::new(BIN)
@@ -1293,7 +1293,7 @@ fn mcp_binary_reserves_every_stdout_line_for_json_rpc() {
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], index + 1);
     }
-    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "deskdive");
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "musadesk");
     assert!(
         frames[1]["result"]["tools"]
             .as_array()
@@ -1523,7 +1523,7 @@ fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(frames.len(), 3);
-    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "deskdive");
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "musadesk");
     for frame in &frames[1..] {
         assert_eq!(frame["error"]["code"], -32000);
     }
@@ -1569,7 +1569,7 @@ fn hud_scale_is_finite_bounded_and_explicit_even_at_one() {
         );
         if output.status.success() {
             let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            let cmd = &config["mcp"]["servers"]["deskdive"]["command"];
+            let cmd = &config["mcp"]["servers"]["musadesk"]["command"];
             assert_eq!(cmd[2], "--hud-scale");
             assert_eq!(cmd[3], value.parse::<f32>().unwrap().to_string());
         }
@@ -1599,7 +1599,7 @@ fn printed_hud_options_preserve_session_and_config_without_a_display() {
     assert!(output.status.success());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        config["mcp"]["servers"]["deskdive"]["command"],
+        config["mcp"]["servers"]["musadesk"]["command"],
         serde_json::json!([
             std::fs::canonicalize(BIN).unwrap(),
             "mcp",

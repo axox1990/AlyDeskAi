@@ -82,7 +82,7 @@ impl Drop for MotionTrace {
     fn drop(&mut self) {
         let ms = |d: Duration| d.as_secs_f64() * 1000.;
         tracing::debug!(
-            target: "deskdive::fluidity",
+            target: "musadesk::fluidity",
             first_motion_ms = self.first_motion.map(ms),
             scheduled_rows = self.scheduled_rows,
             schedule_drift_ms = (self.scheduled_rows > 0).then(|| ms(self.schedule_drift)),

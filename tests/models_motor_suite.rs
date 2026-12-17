@@ -2,7 +2,7 @@
 mod fixture;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use musadesk::{
     desktop::{MouseButton, NormPoint, Observation, PointerState, Rect},
     models::{ModelError, Motor, MotorEvent, MotorGoal, MotorStatus, Target, motor},
 };

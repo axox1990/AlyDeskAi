@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use deskdive::{
+use musadesk::{
     desktop::{NormPoint, Observation, Rect},
     models::{
         BrainEvent, BrainInput, Check, Ctx, ModelError, MotorEvent, MotorGoal, MotorStatus,
@@ -885,7 +885,7 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
         ("disabled", "disabled", "direct", "os_then_vlx"),
         ("router", "router", "router", "router"),
     ] {
-        config.routing = deskdive::models::Routes {
+        config.routing = musadesk::models::Routes {
             speech: speech.into(),
             brain: brain.into(),
             motor: motor.into(),
@@ -932,7 +932,7 @@ async fn target_guidance_follows_the_selected_motor() {
         ("standalone", "only with a grounding model"),
     ] {
         let brain = if motor == "standalone" {
-            deskdive::models::brain::build(&config.profiles["chat"], None).unwrap()
+            musadesk::models::brain::build(&config.profiles["chat"], None).unwrap()
         } else {
             config.routing.motor = motor.into();
             build_models(&config).unwrap().brain

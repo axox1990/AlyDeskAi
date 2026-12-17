@@ -1,0 +1,66 @@
+# Run with musadesk run --config musadesk.example.toml
+# Keep credentials in your environment or ~/.config/musadesk/env (legacy ~/.config/deskdive/env also read).
+# The selected brain receives commands and screen captures.
+[routing]
+speech = "disabled"
+brain = "fast"
+motor = "direct"
+verify = "os"
+
+# For voice, set speech = "passthrough" and brain = "live".
+[profiles.live]
+adapter = "gemini-live"
+model = "gemini-4-live"
+api_key_env = "GEMINI_API_KEY"
+
+# Or pair local/OpenAI-compatible STT (whisper.cpp, faster-whisper, LocalAI) with any brain:
+# Set speech = "whisper" and brain = "fast" (or a local Ollama profile).
+# Custom/local endpoints skip API keys unless api_key_env is set.
+# [profiles.whisper]
+# adapter = "openai-transcribe"
+# model = "whisper-1"
+# endpoint = "http://127.0.0.1:8080/v1"
+
+[profiles.fast]
+adapter = "deepseek-chat"
+model = "deepseek-chat"
+thinking = false
+api_key_env = "DEEPSEEK_API_KEY"
+
+# Select "reason" for tasks that need multi-step reasoning.
+[profiles.reason]
+adapter = "deepseek-chat"
+model = "deepseek-chat"
+thinking = true
+reasoning_effort = "low"
+api_key_env = "DEEPSEEK_API_KEY"
+
+# Keep one local GPU worker running at a time.
+# Qwen led marker calibration but missed all four dialog controls.
+# Use direct coordinates for known targets. Test grounding before enabling clicks.
+[profiles.grounder]
+adapter = "openai-grounding"
+model = "Qwen/Qwen3.5-4B"
+endpoint = "http://127.0.0.1:8001/v1"
+
+[profiles.dexter]
+adapter = "vla-msgpack"
+model = "SteelmanLabs/Dexter-1-0.8B"
+endpoint = "ws://127.0.0.1:8765/ws"
+
+[profiles.vlx]
+adapter = "systemone"
+model = "omlab/VLX-Decide-1.0-2B"
+endpoint = "http://127.0.0.1:8000/v1/systemone"
+
+# Use the visual verifier only when local checks are inconclusive.
+[profiles.os_then_vlx]
+adapter = "os_then_vlx"
+model = "omlab/VLX-Decide-1.0-2B"
+endpoint = "http://127.0.0.1:8000/v1/systemone"
+
+# Replace the example URL with your gateway before selecting "router".
+[profiles.router]
+adapter = "aggregate"
+endpoint = "https://router.example.com/v1"
+api_key_env = "DESKDIVE_ROUTER_KEY"

@@ -88,3 +88,19 @@ API keys go in environment variables or `~/.config/deskdive/env`,
 never in the repo. First run: keep a hand on the mouse — moving it
 takes control back instantly, double-Escape stops the session, and
 destructive actions pause for an on-screen Confirm.
+
+## Rename to MusaDesk (2026-12-18)
+- Project renamed **MusaDesk**: Cargo package, library and binary are now
+  `musadesk` (`musadesk run/doctor/mcp/bench`). README title updated with
+  top credit: based on DeskDive by lymvista
+  (https://github.com/lymvista/DeskDive), with thanks; goal is a much
+  higher level on Windows 11 — fast human-like mouse/keyboard, strong AI
+  reaction. MIT/Apache licenses, NOTICE and original copyright untouched.
+- Backward compatibility: `~/.config/musadesk/env` is read first with
+  legacy `~/.config/deskdive/env` fallback; `MUSADESK_SESSION` preferred
+  with legacy `DESKDIVE_SESSION` accepted; remembered session writes to
+  `~/.config/musadesk/session`, legacy path still read. New
+  `musadesk.example.toml`; old `deskdive.example.toml` kept.
+- Internal identifiers (X11 atoms, KWin desktop file, env vars passed to
+  child processes, upstream links/assets) intentionally left unchanged
+  where renaming would break compatibility or attribution.

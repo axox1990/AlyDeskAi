@@ -4,7 +4,7 @@ pub mod support;
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use musadesk::{
     control::{ControlHandle, SessionState},
     desktop::{InputKind, Primitive},
     mcp::serve_rw,

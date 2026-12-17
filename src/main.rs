@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use deskdive::{
+use musadesk::{
     audio, bench,
     control::{self, ControlHandle},
     desktop::{self, DesktopBackend},
@@ -26,7 +26,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  deskdive ", $command,)+ "\n\nDocumentation  ", env!("CARGO_PKG_HOMEPAGE"))
+        concat!("EXAMPLES", $("\n  musadesk ", $command,)+ "\n\nDocumentation  https://github.com/lymvista/DeskDive")
     };
 }
 
@@ -51,7 +51,7 @@ struct Cli {
     /// Display server to use. Normally detected automatically.
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, value_name = "wayland|x11")]
-    session: Option<deskdive::session::Session>,
+    session: Option<musadesk::session::Session>,
 
     /// Forget a display server choice saved at the prompt, then continue.
     #[cfg(target_os = "linux")]
@@ -68,7 +68,7 @@ enum Command {
     ///
     /// With no configuration file, voice uses Gemini Live when available.
     /// Typed sessions prefer DeepSeek. Set GEMINI_API_KEY or DEEPSEEK_API_KEY
-    /// in your environment or ~/.config/deskdive/env. The selected model
+    /// in your environment or ~/.config/musadesk/env (legacy ~/.config/deskdive/env also read). The selected model
     /// receives your commands and screen captures when a display is connected.
     #[command(after_help = examples!("run", "run --text-only --prompt \"Describe the active window.\""))]
     Run {
@@ -214,26 +214,26 @@ enum Plan {
     /// Ask the user which display server this is.
     Ask(String),
     /// Nobody can be asked, so use what the session itself declares.
-    Assume(deskdive::session::Session, String),
+    Assume(musadesk::session::Session, String),
     Fail(String),
 }
 
 #[cfg(target_os = "linux")]
 const HOW_TO_CHOOSE: &str =
-    "Choose with --session wayland or --session x11, or set DESKDIVE_SESSION.";
+    "Choose with --session wayland or --session x11, or set MUSADESK_SESSION.";
 
 /// `optional_display`: the command is useful without a desktop (`mcp`,
 /// `run --headless`). `explicit`: the user named the session with `--session`
-/// or `DESKDIVE_SESSION`, so a problem with it is theirs to hear about rather
+/// or `MUSADESK_SESSION` (legacy `DESKDIVE_SESSION` also accepted), so a problem with it is theirs to hear about rather
 /// than something to work around. `may_ask`: a question can safely be put.
 #[cfg(target_os = "linux")]
 fn plan(
-    outcome: &deskdive::session::Outcome,
+    outcome: &musadesk::session::Outcome,
     optional_display: bool,
     explicit: bool,
     may_ask: bool,
 ) -> Plan {
-    use deskdive::session::Outcome;
+    use musadesk::session::Outcome;
     match outcome {
         Outcome::Ready { .. } => Plan::Connect,
         Outcome::Headless if optional_display => {
@@ -241,7 +241,7 @@ fn plan(
         }
         Outcome::Headless => Plan::Fail(
             "No display found. Run inside a graphical session, or use \
-             `deskdive run --headless --text-only` for conversation only."
+             `musadesk run --headless --text-only` for conversation only."
                 .into(),
         ),
         // Variables point at a display server that is not there. As without any
@@ -257,7 +257,7 @@ fn plan(
         }
         Outcome::Unsupported { reason, .. } => Plan::Fail(reason.clone()),
         // The user's own input was wrong, for example a mistyped
-        // DESKDIVE_SESSION. Asking would paper over it.
+        // MUSADESK_SESSION. Asking would paper over it.
         Outcome::NeedsChoice {
             reason,
             fallback: None,
@@ -275,8 +275,8 @@ fn plan(
 /// Whether native Wayland is what the decision needs, so that failing to start
 /// it is the new code's doing and not the user's X11 setup.
 #[cfg(target_os = "linux")]
-fn needs_wayland(outcome: &deskdive::session::Outcome) -> bool {
-    use deskdive::session::{Outcome, Session};
+fn needs_wayland(outcome: &musadesk::session::Outcome) -> bool {
+    use musadesk::session::{Outcome, Session};
     match outcome {
         Outcome::Ready { control, .. } => control.backend == Session::Wayland,
         Outcome::Unsupported { session, .. } => *session == Session::Wayland,
@@ -292,7 +292,7 @@ fn needs_wayland(outcome: &deskdive::session::Outcome) -> bool {
 /// `platform_desktop`, `doctor` and the overlay share, so it is made once.
 #[cfg(target_os = "linux")]
 fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
-    use deskdive::session::{self, Outcome};
+    use musadesk::session::{self, Outcome};
     use std::io::IsTerminal;
 
     // These can run without a display, for conversation and tool discovery.
@@ -329,7 +329,7 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
                 let path = session::remember(answer.session)?;
                 eprintln!(
                     "Saved to {}. To be asked again, run with --forget-session, \
-                     for example `deskdive run --forget-session`.",
+                     for example `musadesk run --forget-session`.",
                     path.display()
                 );
             }
@@ -373,18 +373,18 @@ async fn execute(cli: Cli) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {
         if cli.forget_session {
-            match deskdive::session::forget()? {
+            match musadesk::session::forget()? {
                 true => eprintln!("Forgot the saved display server choice."),
                 false => eprintln!("No saved display server choice to forget."),
             }
         }
         if let Some(session) = cli.session {
-            deskdive::session::set_requested(session);
+            musadesk::session::set_requested(session);
         }
     }
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     if let Command::Register { overwrite } = &cli.command {
-        let path = deskdive::desktop::kwin::register_current(*overwrite)?;
+        let path = musadesk::desktop::kwin::register_current(*overwrite)?;
         println!("Registered KWin desktop entry at {}", path.display());
         return Ok(());
     }
@@ -465,7 +465,7 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
             // Printing changes nothing, so forgetting would silently not happen.
             return Err(
                 "--forget-session cannot be combined with `mcp --print-config`, \
-                 which only prints. Run `deskdive run --forget-session` on its own first."
+                 which only prints. Run `musadesk run --forget-session` on its own first."
                     .into(),
             );
         }
@@ -498,7 +498,7 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
                 PathBuf::from(scale.to_string()),
             ]);
         }
-        let config = serde_json::json!({"mcp":{"servers":{"deskdive":{
+        let config = serde_json::json!({"mcp":{"servers":{"musadesk":{
             "type":"local", "command":serde_json::to_value(command)?
         }}}});
         let mut stdout = io::stdout().lock();
@@ -515,13 +515,13 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
                 .with_ansi(false)
                 .without_time()
                 .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                    meta.target().starts_with("deskdive")
+                    meta.target().starts_with("musadesk")
                 })),
         )
         .init();
     #[cfg(target_os = "macos")]
     if cli.needs_appkit() {
-        return deskdive::overlay::run_with_appkit(move || start(cli))?;
+        return musadesk::overlay::run_with_appkit(move || start(cli))?;
     }
     start(cli)
 }
@@ -548,7 +548,7 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use deskdive::session::{Control, How, Outcome, Session};
+    use musadesk::session::{Control, How, Outcome, Session};
 
     use super::*;
 
@@ -615,7 +615,7 @@ mod tests {
 
     fn typo() -> Outcome {
         Outcome::NeedsChoice {
-            reason: "DESKDIVE_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
+            reason: "MUSADESK_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
             fallback: None,
         }
     }

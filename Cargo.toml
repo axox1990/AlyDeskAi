@@ -1,12 +1,18 @@
 [package]
-name = "deskdive"
+name = "musadesk"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Native Rust real-time voice and vision desktop control agent"
-repository = "https://github.com/lymvista/DeskDive"
-homepage = "https://lymvista.github.io/DeskDive/"
+description = "MusaDesk: native Rust real-time voice and vision desktop control agent, based on DeskDive"
 license = "MIT OR Apache-2.0"
+
+[lib]
+name = "musadesk"
+path = "src/lib.rs"
+
+[[bin]]
+name = "musadesk"
+path = "src/main.rs"
 
 [features]
 default = []

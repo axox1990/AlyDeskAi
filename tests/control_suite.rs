@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use deskdive::{
+use musadesk::{
     audio::{AudioBackend, AudioError, Pcm},
     control::*,
     desktop::{
@@ -2100,7 +2100,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
         cancellation_token: tokio_util::sync::CancellationToken::new(),
     };
     let cancel = expired.cancellation_token.clone();
-    let pass = deskdive::models::speech::build(
+    let pass = musadesk::models::speech::build(
         &ProfileConfig {
             adapter: "passthrough".into(),
             model: None,
@@ -2117,7 +2117,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
     tx.unbounded_send(vec![7, 8]).unwrap();
     assert_eq!(
         futures::TryStreamExt::try_next(&mut stream).await.unwrap(),
-        Some(deskdive::models::SpeechEvent::Audio(vec![7, 8]))
+        Some(musadesk::models::SpeechEvent::Audio(vec![7, 8]))
     );
     cancel.cancel();
     assert!(matches!(
@@ -2129,12 +2129,12 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
         io: Arc<Harness>,
         deadlines: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
-    impl deskdive::models::Speech for SpeechDeadlineRecorder {
+    impl musadesk::models::Speech for SpeechDeadlineRecorder {
         fn open(
             &self,
             ctx: Ctx,
-            input: deskdive::models::Input<Pcm>,
-        ) -> deskdive::models::Output<deskdive::models::SpeechEvent> {
+            input: musadesk::models::Input<Pcm>,
+        ) -> musadesk::models::Output<musadesk::models::SpeechEvent> {
             self.deadlines.lock().unwrap().push(ctx.deadline);
             self.io.open(ctx, input)
         }
@@ -2174,12 +2174,12 @@ async fn brain_error_during_local_review_reports_error_without_cancelling_review
     struct FailBrain {
         tx: Arc<std::sync::Mutex<Option<BrainFeed>>>,
     }
-    impl deskdive::models::Brain for FailBrain {
+    impl musadesk::models::Brain for FailBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            _input: deskdive::models::Input<BrainInput>,
-        ) -> deskdive::models::Output<BrainEvent> {
+            _input: musadesk::models::Input<BrainInput>,
+        ) -> musadesk::models::Output<BrainEvent> {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             *self.tx.lock().unwrap() = Some(tx);
             Box::pin(rx)
@@ -2383,12 +2383,12 @@ async fn brain_eof_during_playback_preserves_active_microphone_recognizer() {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drop_first: Arc<tokio::sync::Notify>,
     }
-    impl deskdive::models::Brain for ClosingBrain {
+    impl musadesk::models::Brain for ClosingBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            mut input: deskdive::models::Input<BrainInput>,
-        ) -> deskdive::models::Output<BrainEvent> {
+            mut input: musadesk::models::Input<BrainInput>,
+        ) -> musadesk::models::Output<BrainEvent> {
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
             let drop_first = self.drop_first.clone();
             if call == 0 {
@@ -2580,7 +2580,7 @@ impl GatedDuplex {
     }
 }
 
-impl deskdive::models::Brain for GatedDuplex {
+impl musadesk::models::Brain for GatedDuplex {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         self.opens.fetch_add(1, Ordering::Relaxed);
         *self.input.lock().unwrap() = Some(input);
@@ -3677,7 +3677,7 @@ struct WakingBrain {
     cancel: Arc<std::sync::Mutex<Option<Envelope>>>,
 }
 
-impl deskdive::models::Brain for WakingBrain {
+impl musadesk::models::Brain for WakingBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         *self.input.lock().unwrap() = Some(input);
         let mut rx = self.events.stream();
@@ -3823,7 +3823,7 @@ struct CoopBrain {
     budget_exhausted: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl deskdive::models::Brain for CoopBrain {
+impl musadesk::models::Brain for CoopBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         use futures::{FutureExt as _, stream};
         use std::task::Poll;
@@ -4327,10 +4327,10 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
 async fn voice_tab_switch_from_listening_retires_generation() {
     struct NextTabSpeech;
 
-    impl deskdive::models::Speech for NextTabSpeech {
-        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<deskdive::models::SpeechEvent> {
+    impl musadesk::models::Speech for NextTabSpeech {
+        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<musadesk::models::SpeechEvent> {
             input
-                .map(|_| Ok(deskdive::models::SpeechEvent::Final("next tab".into())))
+                .map(|_| Ok(musadesk::models::SpeechEvent::Final("next tab".into())))
                 .boxed()
         }
     }

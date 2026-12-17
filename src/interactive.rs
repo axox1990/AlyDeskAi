@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, Write};
 
-use deskdive::{
+use musadesk::{
     control::{ControlError, ControlHandle, SessionEvent, SessionState},
     ui_copy::*,
 };

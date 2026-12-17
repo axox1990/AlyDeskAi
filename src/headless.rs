@@ -1,5 +1,5 @@
 //! Conversation and MCP discovery without an X server. No simulated screen or input.
-use deskdive::desktop::{
+use musadesk::desktop::{
     Capabilities, CaptureRequest, DesktopBackend, DesktopError, InputEvent, Observation, Primitive,
     Receipt,
 };

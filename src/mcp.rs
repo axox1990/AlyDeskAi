@@ -149,7 +149,7 @@ async fn dispatch(control: &ControlHandle, method: &str, params: Value) -> Resul
             Ok(json!({
                 "protocolVersion":version,
                 "capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
+                "serverInfo":{"name":"musadesk","version":env!("CARGO_PKG_VERSION")}
             }))
         }
         "ping" => Ok(json!({})),

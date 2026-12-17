@@ -196,8 +196,15 @@ fn secret(variable: &str) -> Option<Secret> {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             let home = env::home_dir()?;
-            let source = fs::read_to_string(home.join(".config/deskdive/env")).ok()?;
-            file_value(&source, variable)
+            // MusaDesk config dir, with legacy DeskDive dir as fallback.
+            for dir in [".config/musadesk/env", ".config/deskdive/env"] {
+                if let Ok(source) = fs::read_to_string(home.join(dir)) {
+                    if let Some(value) = file_value(&source, variable) {
+                        return Some(value);
+                    }
+                }
+            }
+            None
         })
         .map(Secret)
 }

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use deskdive::{control::*, desktop::*, models::*, overlay::*};
+use musadesk::{control::*, desktop::*, models::*, overlay::*};
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use support::{Events, Harness, config, envelope};
 

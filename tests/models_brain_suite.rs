@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use musadesk::{
     control::{Action, ResultMsg, Update},
     desktop::{NormPoint, Observation, Rect},
     models::{
@@ -1938,12 +1938,12 @@ async fn tool_actions_require_a_completion_marker_not_just_a_broken_stream() {
 fn executed() -> ResultMsg {
     let now = Instant::now();
     ResultMsg::Executed {
-        receipt: deskdive::desktop::Receipt {
+        receipt: musadesk::desktop::Receipt {
             observation_id: 42,
             started_at: now,
             completed_at: now,
         },
-        timings: deskdive::control::Timings {
+        timings: musadesk::control::Timings {
             queued: Duration::ZERO,
             grounding: None,
             execution: Duration::ZERO,
@@ -2112,7 +2112,7 @@ async fn chat_finishes_one_executed_action_and_replays_the_real_result() {
 
 #[tokio::test]
 async fn only_the_requested_success_kind_can_finish_a_single_action() {
-    use deskdive::{control::Evidence, models::Verdict};
+    use musadesk::{control::Evidence, models::Verdict};
     let verified = |verdict| {
         ResultMsg::Verified(Evidence {
             observation_id: 43,
@@ -2591,7 +2591,7 @@ async fn continuous_observations_allow_a_prompt_and_cancellation() {
 async fn live_with_first_frame() -> (
     TestSocket,
     futures::channel::mpsc::UnboundedSender<BrainInput>,
-    deskdive::models::Output<BrainEvent>,
+    musadesk::models::Output<BrainEvent>,
 ) {
     let listener = bind().await;
     let live = brain::build(&live_profile(&listener), Some("live-test")).unwrap();
@@ -3010,8 +3010,8 @@ async fn chat_tools_distinguish_stop_from_completion_and_normalize_string_query_
     assert!(matches!(
         &events[0],
         BrainEvent::Update {
-            update: deskdive::control::Update::Ready(deskdive::control::Action::Click {
-                target: deskdive::models::Target::Query(q),
+            update: musadesk::control::Update::Ready(musadesk::control::Action::Click {
+                target: musadesk::models::Target::Query(q),
                 ..
             }),
             ..
@@ -3020,8 +3020,8 @@ async fn chat_tools_distinguish_stop_from_completion_and_normalize_string_query_
     assert!(matches!(
         &events[1],
         BrainEvent::Update {
-            update: deskdive::control::Update::Ready(deskdive::control::Action::Click {
-                target: deskdive::models::Target::Query(q),
+            update: musadesk::control::Update::Ready(musadesk::control::Action::Click {
+                target: musadesk::models::Target::Query(q),
                 ..
             }),
             ..
@@ -3030,8 +3030,8 @@ async fn chat_tools_distinguish_stop_from_completion_and_normalize_string_query_
     assert!(matches!(
         &events[2],
         BrainEvent::Update {
-            update: deskdive::control::Update::Ready(deskdive::control::Action::Click {
-                target: deskdive::models::Target::Query(q),
+            update: musadesk::control::Update::Ready(musadesk::control::Action::Click {
+                target: musadesk::models::Target::Query(q),
                 ..
             }),
             ..
@@ -3062,14 +3062,14 @@ async fn openai_unindexed_continuation_matches_known_call_id_across_multiple_cal
     assert!(matches!(
         &events[0],
         BrainEvent::Update {
-            update: deskdive::control::Update::Ready(deskdive::control::Action::Text(s)),
+            update: musadesk::control::Update::Ready(musadesk::control::Action::Text(s)),
             ..
         } if s == "hi"
     ));
     assert!(matches!(
         &events[1],
         BrainEvent::Update {
-            update: deskdive::control::Update::Ready(deskdive::control::Action::Key { chord }),
+            update: musadesk::control::Update::Ready(musadesk::control::Action::Key { chord }),
             ..
         } if chord == &["Enter"]
     ));
@@ -3161,7 +3161,7 @@ fn live_defers_tool_result_until_cancellation_behind_transcription_is_processed(
                 e,
                 BrainEvent::Update {
                     envelope,
-                    update: deskdive::control::Update::Cancelled(_),
+                    update: musadesk::control::Update::Cancelled(_),
                 } if envelope.command_id == "job"
             )),
             "expected Cancelled update, got {out:?}"

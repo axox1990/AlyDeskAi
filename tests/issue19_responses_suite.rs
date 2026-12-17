@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use musadesk::{
     control::{Action, Envelope, ResultMsg, Update},
     desktop::{Observation, Rect},
     models::{
