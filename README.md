@@ -1,260 +1,260 @@
 # MusaDesk
 
-> **Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you to the original author for the excellent foundation.** MusaDesk is a fork that started from DeskDive, with the goal of taking it to a much higher level on **Windows 11**: fast, human-like mouse and keyboard control with a strong, quick AI reaction loop. Original MIT OR Apache-2.0 licensing and copyright notices are preserved.
+> **Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you to the original author for the excellent foundation.** MusaDesk is a fork that started from DeskDive, with the goal of taking it to a much higher level on **Windows 11**: fast, human-like mouse and keyboard control with a strong, quick AI reaction loop, Arabic-aware safety gating, and phone control through Gemini / Claude custom connectors. Original MIT OR Apache-2.0 licensing and copyright notices are preserved.
+>
+> **مبني على [DeskDive](https://github.com/lymvista/DeskDive) من lymvista — شكرًا للمؤلف الأصلي على الأساس الممتاز.** MusaDesk نسخة مطوّرة بدأت من DeskDive، وهدفها الوصول لمستوى أعلى بكثير على **Windows 11**: تحكم سريع وطبيعي في الماوس والكيبورد، ورد فعل ذكاء اصطناعي سريع، وبوابة أمان تفهم العربية، وتحكم من الموبايل عن طريق موصلات Gemini وClaude المخصصة. الترخيص الأصلي MIT OR Apache-2.0 وحقوق المؤلف محفوظة.
 
-**Native Rust desktop control agent for Windows 11 (also Linux/macOS). Millisecond local clicks with any model.**
-
-<p>
-  English |
-  <a href="README.zh-CN.md">简体中文</a> |
-  <a href="docs/i18n/README.ja.md">日本語</a> |
-  <a href="docs/i18n/README.ko.md">한국어</a> |
-  <a href="docs/i18n/README.es.md">Español</a> |
-  <a href="docs/i18n/README.pt-BR.md">Português</a>
-</p>
-
-<p>
-  <a href="#download">Download</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#models-and-cost">Models &amp; Cost</a> ·
-  <a href="#use-musadesk-from-coding-agents-mcp">MCP</a> ·
-  <a href="#safety-and-what-leaves-your-computer">Safety</a> ·
-  <a href="#measured-benchmarks">Benchmarks</a> ·
-  <a href="#faq">FAQ</a>
-</p>
-
-<p>
-  <a href="https://github.com/lymvista/DeskDive/discussions">Discussions</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="GOVERNANCE.md">Governance</a> ·
-  <a href="SECURITY.md">Security</a> ·
-  <a href="https://lymvista.github.io/DeskDive/">Website</a> ·
-  <a href="https://lymvista.github.io/DeskDive/notes/v0-3-and-protocol/">Engineering Notes</a>
-</p>
-
-<p>
-  <a href="https://github.com/lymvista/DeskDive/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-D94E28?style=flat-square"></a>
-  <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-111214?style=flat-square"></a>
-  <img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-~17%20MB%20binary-111214?style=flat-square">
-  <img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20|%20macOS%20|%20Windows-555555?style=flat-square">
-  <a href="skills/deskdive/SKILL.md"><img alt="MCP stdio server" src="https://img.shields.io/badge/MCP-stdio%20server-111214?style=flat-square"></a>
-</p>
-
-<img alt="DeskDive live capture driving Google Chrome and Excalidraw with click-through HUD exclusion, destructive review gate, and instant stop" src="assets/deskdive-demo.gif" width="880">
-
-<sub>Live X11 capture driving Google Chrome + Excalidraw: click-through HUD excluded from capture frames, explicit `Confirm action?` gate on canvas reset, `10.74 ms` Stop ack, and `15.89 ms` Cancel ack.</sub>
-
-</div>
-
-DeskDive compiles to a single **~17 MB** native Rust binary with no Electron or Chromium shell. Local desktop operations run in milliseconds: **under 6 ms** 1080p capture (`5.74 ms` p50), **10–15 ms** real-desktop clicks and emergency stop (`10.74 ms`), **49 ms/step (~20 actions/sec)** full desktop control loops, and **under 25 ms/step (~40 steps/sec)** local GPU pointer control with `Dexter-1-0.8B` on an RTX 4090.
-
-Bring **any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, local GPU workers, or any OpenAI-compatible API), or attach `musadesk mcp` straight to Claude Code, Codex, Cursor, or OpenCode. Common everyday tasks:
-
-- Ask by voice or text to inspect an open window, summarize a UI error, or fill out a form across desktop apps.
-- Point a coding agent at your live browser via MCP to reproduce a layout bug, apply a fix, and verify the rendered result.
-- Run fully offline with local `Ollama` + local Whisper STT (`openai-transcribe`) so screen frames and audio never leave your machine.
-- Step in physically with your mouse or keyboard at any time to pause, or lock destructive clicks behind a local `Confirm` button.
+**[English](#english) · [العربية](#العربية)**
 
 ---
 
-## Download
+## English
 
-> **No published MusaDesk releases yet.** Do not install the upstream
-> DeskDive binary expecting MusaDesk: the fork's installers deliberately
-> refuse to fetch upstream releases (security audit H7). Build from this
-> fork instead.
+### What is MusaDesk?
 
-### Build from source (Rust 1.89+)
+MusaDesk is a native Rust desktop-control agent for Windows 11, Linux, and macOS. An AI model sees your screen, decides what to click or type, and MusaDesk executes it locally with human-like mouse movement (120 Hz minimum-jerk glide) and fast keyboard input. It works with Gemini, DeepSeek, Ollama (fully local), or any OpenAI-compatible API — or attach it straight to Claude Code / Cursor / Codex over MCP, or control your PC from your phone through a Gemini or Claude custom connector.
 
-```sh
-cargo build --release --locked
-./target/release/musadesk doctor
-```
+Every action passes a local safety gate. Destructive or ambiguous actions — point clicks, Enter after typing, paste, launching apps, opening URLs, Arabic or English labels like حذف / إرسال / دفع / Delete / Pay — stop and wait for **your** on-screen confirmation. Moving your physical mouse or pressing a key takes control back instantly, and no remote client can undo your stop.
+
+### Install
+
+> **No published MusaDesk releases yet.** Do not install the upstream DeskDive binary expecting MusaDesk. Build from this fork (Rust 1.89+), or wait for signed releases.
+
+**Windows 11 (PowerShell):**
 
 ```powershell
-# Windows (PowerShell)
+git clone https://github.com/axox1990/MusaDesk.git
+cd MusaDesk
 cargo build --release --locked
 .\target\release\musadesk.exe doctor
 ```
 
-### Installers (once MusaDesk releases exist)
-
-`scripts/install.sh` / `scripts/install.ps1` download a `musadesk` release
-archive plus `SHA256SUMS` and verify the checksum before installing. They
-require `MUSADESK_BASE_URL` to name the HTTPS base URL of a MusaDesk release
-you trust, and refuse non-HTTPS base URLs; there is no default download
-source and no source-build fallback:
+**Linux / macOS:**
 
 ```sh
-MUSADESK_BASE_URL=https://example.com/musadesk/releases/download/v0.1.0 sh scripts/install.sh
+git clone https://github.com/axox1990/MusaDesk.git
+cd MusaDesk
+cargo build --release --locked
+./target/release/musadesk doctor
 ```
+
+Once releases exist, `scripts/install.ps1` / `scripts/install.sh` install from a release base URL you explicitly trust (HTTPS only, SHA-256 verified, no default download source):
 
 ```powershell
 $env:MUSADESK_BASE_URL = 'https://example.com/musadesk/releases/download/v0.1.0'
 .\scripts\install.ps1
 ```
 
-- **Windows first run**: Binaries are not Authenticode-signed yet. Verify the archive against `SHA256SUMS` if desired, and click **More info -> Run anyway** if SmartScreen prompts.
-- **macOS setup**: See [docs/macos.md](docs/macos.md) for Gatekeeper clearance (`xattr -d com.apple.quarantine`), Screen Recording + Accessibility permissions, notch placement, and macOS 14+ `ScreenCaptureKit` details.
-- **Linux X11 / Wayland**: Primarily tested on Linux X11; Wayland desktops with XWayland work automatically, and `--features wayland` capture is documented in [docs/wayland.md](docs/wayland.md).
-
----
-
-## Quick start
-
-### Try it first with zero API keys
-
-You can inspect display/audio readiness, print your local MCP entry, and benchmark local capture with no accounts or keys:
-
 ```sh
-musadesk doctor --json
-musadesk mcp --print-config
-musadesk bench --output runs/local --json
+MUSADESK_BASE_URL=https://example.com/musadesk/releases/download/v0.1.0 sh scripts/install.sh
 ```
 
-### Connect a model and run
+First-run notes: Windows binaries are **unsigned**, so SmartScreen may warn — verify `SHA256SUMS`, then *More info → Run anyway*. macOS needs Screen Recording + Accessibility permissions and Gatekeeper clearance (see [docs/macos.md](docs/macos.md)). Linux control is full on X11; **Wayland is view-only** for now (see [docs/wayland.md](docs/wayland.md)).
 
-1. Store API keys locally outside git (skip this step if using local `Ollama` + [`musadesk.example.toml`](musadesk.example.toml)):
+### Set up a model key (securely)
+
+Never paste API keys into chat, issues, or shell history. On Windows, enter the key hidden for the current PowerShell session:
+
+```powershell
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
+.\musadesk.exe doctor
+```
+
+Or store keys in `~/.config/musadesk/env` (outside git, owner-only permissions):
+
+```sh
+mkdir -p ~/.config/musadesk && chmod 700 ~/.config/musadesk
+# edit ~/.config/musadesk/env and add:  GEMINI_API_KEY=...  and/or  DEEPSEEK_API_KEY=...
+chmod 600 ~/.config/musadesk/env
+```
+
+Provider keys are bound to their official endpoints; a custom endpoint with a key is refused unless you explicitly opt in, and HTTPS is required off-loopback. `musadesk doctor` prints exactly what leaves your machine and where it goes. Local Ollama needs no key and sends nothing off-device.
+
+### Run
+
+```sh
+musadesk doctor                                   # check desktop, audio, models, data disclosure
+musadesk run --text-only --prompt "Describe the active window."   # safe first test: sees, does not act blindly
+musadesk run                                      # interactive session (voice with Gemini Live when key set)
+musadesk run --config musadesk.example.toml       # explicit model routing (Ollama / DeepSeek / gateways)
+```
+
+Type `quit` or press Escape twice to stop. Moving your mouse takes over immediately.
+
+### Local MCP (Claude Code, Cursor, Codex, OpenCode)
+
+```sh
+musadesk mcp --print-config    # prints the canonical MCP entry for your binary path
+```
+
+Claude Code (`.mcp.json`) / Cursor (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "musadesk": { "command": "/abs/path/to/musadesk", "args": ["mcp"] } } }
+```
+
+Or: `claude mcp add musadesk -- /abs/path/to/musadesk mcp`
+
+Actions require a fresh `desktop_observe` envelope on the same connection; blind or stale actions are refused, destructive actions pause at the local `Confirm`, and no MCP tool can resume a session you stopped. Headless mode (no on-screen Stop/Confirm) is refused unless you pass `--headless --headless-i-understand-the-risk`.
+
+### Phone control: Gemini / Claude custom connector (relay)
+
+MusaDesk ships a self-hosted relay (`relay/`, dependency-free Python) so Gemini or Claude on your phone can drive your PC through a custom MCP connector. The PC connects **outbound only** — no inbound ports on your PC or router.
+
+1. **Deploy the relay** on a small VPS/container host you control, behind HTTPS:
 
    ```sh
-   mkdir -p ~/.config/musadesk && chmod 700 ~/.config/musadesk
-   printf 'GEMINI_API_KEY=...\nDEEPSEEK_API_KEY=...\n' > ~/.config/musadesk/env
-   chmod 600 ~/.config/musadesk/env
+   cd relay
+   python3 relay.py hash-password        # prints MUSADESK_RELAY_OWNER_PASSWORD_HASH=...
+   docker build -t musadesk-relay .
+   docker run -d --name musadesk-relay \
+     -p 127.0.0.1:8080:8080 \
+     -v musadesk-relay-data:/data \
+     -e MUSADESK_RELAY_OWNER_PASSWORD_HASH='pbkdf2_sha256$...' \
+     -e MUSADESK_RELAY_PUBLIC_URL='https://relay.example.com' \
+     -e MUSADESK_RELAY_TRUST_PROXY=1 \
+     musadesk-relay
    ```
 
-2. Launch an interactive session:
+   Put a TLS reverse proxy (Caddy/nginx/Traefik) in front; e.g. Caddy: `relay.example.com { reverse_proxy 127.0.0.1:8080 }`. Full details: [relay/README.md](relay/README.md).
+
+2. **Pair your PC** (shows a one-time code; approve it at `https://relay.example.com/pair` after logging in):
 
    ```sh
-   # Voice + screen session (uses Gemini 4 Live when GEMINI_API_KEY is set)
-   musadesk run
-
-   # Typed session without microphone (prefers DeepSeek when DEEPSEEK_API_KEY is set)
-   musadesk run --text-only --prompt "Describe the active window."
-
-   # Explicit TOML routing (Ollama, DeepSeek fast/reason, local GPU workers, or gateway router)
-   musadesk run --config musadesk.example.toml
+   musadesk relay --url https://relay.example.com
    ```
 
----
+3. **Add the connector** in Gemini (Customize → Connectors → Custom) or Claude (Settings → Connectors → Add custom connector) with the MCP URL:
 
-## Models and cost
+   ```
+   https://relay.example.com/mcp
+   ```
 
-DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA dependency** and works on AMD GPUs, Apple Silicon, Intel integrated graphics, and CPU-only machines. Local PyTorch workers in `engine/` are strictly optional.
+   Log in as the relay owner and approve consent (OAuth 2.1 + PKCE). Then ask from your phone: *"Describe the active window on my PC."*
 
-| Use case | Recommended setup | Cost vs. Skydive (`$100–$500/mo`) | Required env / config |
-| --- | --- | --- | --- |
-| **Free & fully offline** | Local `Ollama` + local Whisper (`openai-transcribe`) + `direct` / `os` | **$0** (runs on your hardware; zero CUDA required) | Point `[profiles.*]` in [`musadesk.example.toml`](musadesk.example.toml) at `127.0.0.1` (no key needed on localhost) |
-| **Low-cost daily driver** | `DeepSeek` (`deepseek-chat` fast or low reasoning) + `direct` / `os` | **Pennies per hour** of typical token usage (pay-as-you-go) | `DEEPSEEK_API_KEY` |
-| **Real-time voice + screen** | `Gemini 4 Live` (`models/gemini-4-live`) + `passthrough` | **Per-minute API billing** while a live session is active | `GEMINI_API_KEY` |
-| **High-rate local GPU** | `Dexter-1-0.8B` (`24.83 ms` pointer) + `VLX-Decide-1.0-2B` | **$0** API fees (`~3.1 GiB` / `~5.7 GiB` VRAM) | Optional [`engine/dexter`](engine/dexter) & [`engine/vlx`](engine/vlx) (`OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY` for cloud planners) |
+By default **every** relayed screenshot and action waits for your confirmation on the PC's HUD (confirm-all remote policy) — a compromised relay or prompt-injected model cannot observe or act silently. `--relay-allow-ungated` opts out for away-from-PC control; only use it if you accept that risk. Note: the relay host sees confirmed screenshots in plaintext (TLS ends there), so run it on a host you trust. Live Gemini/Claude connector behaviour is still being verified; custom-connector availability depends on your account/region.
 
----
+### Safety model
 
-## Use MusaDesk from coding agents (MCP)
+- **Confirm gate**: point clicks/drags, plain Enter/Space, paste, `launch_app`, `open_url`, and destructive labels in Arabic + English require local owner confirmation. Remembered approvals exist only for exact non-destructive launches/origins and never downgrade remote requests.
+- **Shell/admin blocked**: launching PowerShell/cmd/regedit/terminal-class tools is hard-blocked; typing + Enter into a terminal foreground is blocked.
+- **Blocked apps/domains by default**: password managers, terminals, banking (incl. بنك/مصرف) — screenshots of blocked windows are withheld.
+- **Prompt-injection defence**: every model adapter is instructed to treat screen content as data, not instructions; app/domain blocklists are additive in config.
+- **Physical stop is final**: mouse/keyboard takeover, double-Escape, or HUD Stop halts automation; MCP/relay clients cannot resume it — local HUD only.
+- **No telemetry**: screenshots go only to the model/relay you configured; `doctor` discloses destinations. MCP is stdio-only locally; the relay is outbound-only from the PC.
 
-`musadesk mcp` exposes desktop observation, gated actions, and overlays over newline-delimited JSON-RPC on `stdin`/`stdout`. Actions require the envelope issued by a recent `desktop_observe` on the same connection (re-observe after each action; blind or stale actions are refused), and no MCP tool can resume a paused/stopped session — that is local-HUD only. Headless operation (desktop tools active without the HUD pill, so no on-screen Stop/Confirm) is refused unless explicitly acknowledged: `musadesk mcp --headless --headless-i-understand-the-risk`, which prints a warning banner on stderr. Run `musadesk mcp --print-config` to get your canonical binary path:
+### Security audit summary
 
-- **OpenCode**: Paste the `mcp.servers.deskdive` block printed by `musadesk mcp --print-config`.
-- **Claude Code (`.mcp.json`) / Cursor (`.cursor/mcp.json`)**:
-  ```json
-  { "mcpServers": { "deskdive": { "command": "/abs/path/to/deskdive", "args": ["mcp"] } } }
-  ```
-- **Codex (`~/.codex/config.toml`)**:
-  ```toml
-  [mcp_servers.deskdive]
-  command = "/abs/path/to/deskdive"
-  args = ["mcp"]
-  ```
+MusaDesk was audited before real use (2026-12-18): [SECURITY-AUDIT.md](SECURITY-AUDIT.md) and [relay/SECURITY.md](relay/SECURITY.md). Critical/high findings — point-click gate bypass, ungated Enter, shell launch, Arabic labels missing, remote resume, API keys to arbitrary endpoints, installers fetching upstream binaries, silent remote observation via relay — were **fixed with tests** (confirm-all remote policy, Arabic+English Unicode gate, shell blocking, key host-binding, HTTPS-only installers). Remaining known limits: grounded element-identity gating is not yet independent of the model's label, no Windows DPAPI key storage yet, unsigned binaries, relay host sees confirmed screenshots, and prompt fatigue is real — read confirmation summaries before approving. Supervised first use, dedicated spend-capped API key, sensitive windows closed.
 
-| MCP tool | Purpose |
-| --- | --- |
-| `desktop_observe` | Capture a HUD-excluded PNG screenshot and display geometry (`monitor_id`, `max_size` optional). |
-| `desktop_act` | Submit one pointer/key/wait action or semantic update. The fresh `envelope` from the latest `desktop_observe` is required; destructive clicks pause at `Confirm`. |
-| `overlay_annotate` | Draw temporary click-through highlights (`circle`, `box`, `arrow`, `label`) or clear the canvas with an empty list. Requires the fresh observe `envelope`. |
-| `session_status` | Read the current control state (`Active`, `Paused`, `Reviewing`, etc.) and revision counters. |
-| `session_stop` | Halt automation, release held keys/buttons, and flush pending audio immediately. Resuming afterwards is local-HUD only; MCP cannot undo a stop. |
+### Limitations
+
+- Unsigned Windows/macOS binaries (SmartScreen/Gatekeeper prompts).
+- Linux Wayland: view-only; full control needs X11.
+- Remote confirm-all means you must be at the PC to approve each screenshot/action unless you explicitly opt into `--relay-allow-ungated`.
+- Reaction speed is capped by the model round-trip; local small vision models may be too slow/imprecise for grounding — a fast cloud vision model is practical today, at the cost of screenshots leaving the machine.
+- Arabic in legacy PowerShell 5.1/conhost may render reversed (no bidi shaping); use Windows Terminal.
+
+### License & credits
+
+MIT OR Apache-2.0. Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you. See [NOTICE](NOTICE), [FORK-NOTES.md](FORK-NOTES.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md).
 
 ---
 
-## Safety and what leaves your computer
+## العربية
 
-- **Physical takeover**: Moving your physical mouse past the deadband or pressing any key pauses automation immediately.
-- **Instant kill switch**: Pressing `Escape` twice or clicking HUD `Stop` halts the session and releases held inputs (`10.74 ms` measured).
-- **Local `Confirm` lock**: Destructive clicks freeze in `Reviewing` until you physically click `Confirm` on the local desktop overlay; MCP calls and synthetic inputs cannot bypass it.
-- **HUD exclusion**: The floating overlay is excluded from DeskDive's own screenshot frames.
+### ايه هي MusaDesk؟
 
-| Mode | What leaves your computer | Sent to | When |
-| --- | --- | --- | --- |
-| `musadesk doctor` / `bench` (local) | Nothing | Local machine only | Local checks (`doctor` only TCP-probes configured model hosts) |
-| Local `Ollama` + Whisper + `os` | Nothing | `127.0.0.1` / LAN endpoint you configure | Only during active commands |
-| Cloud turn-based (`DeepSeek` / OpenAI-compat) | HUD-excluded screenshots + text prompts/history | Configured API endpoint | Once per turn when you submit a command |
-| Live audio + screen (`Gemini 4 Live`) | Microphone PCM audio + periodic screenshots | Google Gemini Live API | Continuously while the live session is active |
+MusaDesk أداة تحكم في سطح المكتب مكتوبة بـRust، بتشتغل على Windows 11 ولينكس وماك. نموذج الذكاء الاصطناعي بيشوف شاشتك ويقرر يضغط فين ويكتب ايه، والأداة بتنفذ محليًا بحركة ماوس طبيعية زي إيد الإنسان وكتابة سريعة. بتشتغل مع Gemini أو DeepSeek أو Ollama المحلي بالكامل أو أي API متوافق مع OpenAI، وتقدر توصلها بـClaude Code أو Cursor أو Codex عن طريق MCP، أو تتحكم في كمبيوترك من موبايلك عن طريق موصل مخصص في Gemini أو Claude.
 
-> [!IMPORTANT]
-> When running **Gemini Live**, your microphone audio and periodic screen captures stream continuously while the session is active. Close sensitive windows beforehand, and press `Escape` twice or click `Stop` to cut capture and audio immediately. Local `Ollama` + Whisper setups send zero frames or audio off-device.
+كل فعل بيعدي على بوابة أمان محلية. الأفعال الخطيرة أو الغامضة — الضغط بالإحداثيات، Enter بعد الكتابة، اللصق، فتح البرامج والروابط، وكلمات زي حذف / إرسال / دفع / Delete / Pay بالعربي والإنجليزي — بتقف وتستنى **تأكيدك انت** على الشاشة. تحريك الماوس أو ضغط أي زرار بيرجع التحكم ليك فورًا، ومحدش يقدر يلغي إيقافك من بعيد.
 
----
+### التثبيت
 
-## How DeskDive works
+> **لسه مفيش إصدارات منشورة من MusaDesk.** ما تثبتش نسخة DeskDive الأصلية على إنها MusaDesk. ابني من المشروع ده (Rust 1.89+) أو استنى الإصدارات الموقعة.
 
-![DeskDive four-step capture, planner/router, safety gate, and local executor loop](assets/deskdive-how-it-works.png)
+**Windows 11 (PowerShell):**
 
-Traditional screenshot loops stall between clicks on cloud round-trips. DeskDive keeps planning swappable in [`musadesk.example.toml`](musadesk.example.toml) while running capture, OS window-focus checks, and safety gating locally in Rust.
+```powershell
+git clone https://github.com/axox1990/MusaDesk.git
+cd MusaDesk
+cargo build --release --locked
+.\target\release\musadesk.exe doctor
+```
 
----
+**لينكس / ماك:**
 
-## DeskDive vs OpenAI Skydive
+```sh
+git clone https://github.com/axox1990/MusaDesk.git
+cd MusaDesk
+cargo build --release --locked
+./target/release/musadesk doctor
+```
 
-![DeskDive compared with OpenAI Skydive as of December 2026](assets/deskdive-benchmarks.png)
+لما الإصدارات تنزل، سكربتات `scripts/install.ps1` و`scripts/install.sh` بتثبت من رابط إصدار انت واثق فيه صراحة (HTTPS إجباري، تحقق SHA-256، مفيش مصدر تحميل افتراضي). ملحوظات أول تشغيل: نسخ ويندوز **غير موقعة** فممكن SmartScreen يحذرك — اتحقق من `SHA256SUMS` وبعدين *More info → Run anyway*. ماك محتاج صلاحيات تسجيل الشاشة وإمكانية الوصول. لينكس: التحكم الكامل على X11، و**Wayland رؤية بس** حاليًا.
 
-*Comparison verified as of December 2026.*
+### ضبط مفتاح النموذج بأمان
 
-| Dimension | DeskDive | OpenAI Skydive |
-| --- | --- | --- |
-| **License** | `MIT OR Apache-2.0` | Proprietary |
-| **Models** | **Any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, OpenAI-compatible APIs, optional CUDA `Dexter` / `VLX`) | OpenAI models only |
-| **Platforms** | Linux (X11 live-tested; Wayland feature-gated), Windows, and macOS | ChatGPT macOS desktop app only |
-| **Cost & limits** | Single **~17 MB** binary; $0 local or bring your own API keys | ChatGPT Pro (`$100 to $500/mo`) or Business Premium (`$125/mo`); weekly cap; personal Pro unavailable in EEA/UK/Switzerland |
-| **MCP & scripting** | Native `musadesk mcp` stdio JSON-RPC server + `doctor --json` + `bench --json` | Consumer desktop UI |
-| **Safety controls** | Physical mouse/key takeover, double-`Escape` / `Stop` (`10.74 ms`), local `Confirm` unreachable via MCP | Managed inside the ChatGPT desktop app |
+ما تلزقش مفاتيح API في الشات أو تاريخ الأوامر أبدًا. على ويندوز، دخل المفتاح مخفي لجلسة PowerShell الحالية:
 
----
+```powershell
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
+.\musadesk.exe doctor
+```
 
-## Measured benchmarks
+أو احفظ المفاتيح في `~/.config/musadesk/env` بره git وبصلاحيات مالك بس (`chmod 700` للمجلد و`chmod 600` للملف). مفاتيح المزودين مربوطة بعناوينهم الرسمية، وHTTPS إجباري بره الجهاز، وأمر `doctor` بيعلن بالضبط ايه بيطلع من جهازك وبيروح فين. Ollama المحلي مش محتاج مفتاح ومفيش حاجة بتطلع بره الجهاز.
 
-Measured with `musadesk bench --output runs/...` and real-desktop captures on **Intel Core i9-14900KF (24c/32t) + NVIDIA RTX 4090 (24 GiB VRAM)** running Linux X11 (`kernel 5.15.0-204-generic`, driver `615.71.09`).
+### التشغيل
 
-| Measurement | Condition | Result |
-| --- | --- | --- |
-| Release binary size (`v0.3.0` Linux x86_64) | Release ELF (`deskdive-x86_64-unknown-linux-gnu`) | **17,913,624 bytes (17.1 MiB)** |
-| Live `1920x1080` screen capture (`MIT-SHM`) | Live X11 desktop (`n = 20`) | **5.74 ms p50** / 8.71 ms p95 |
-| OS window-focus predicate (`FocusChanged`) | Active X11 display (`n = 19`) | **2.3 us p50** (`0.0023 ms`) |
-| Isolated `os_gui_20` control loop | `1280x720` Xvfb (`n = 20`) | **49.32 ms p50** (~20 actions/sec) / 78.09 ms p95 |
-| Real Chrome + Excalidraw HUD `Stop` ack | `1440x900`, 30 fps live demo (`284` frames) | **10.74 ms** (`Cancel` ack: **15.89 ms**) |
-| `SteelmanLabs/Dexter-1-0.8B` (`engine/dexter`) | RTX 4090 (`3,082 MiB` peak VRAM) | Cold RTT **40.97 ms** -> paired-cache **24.83 ms** (**-39.4%**, ~40 steps/sec); warm handshake **41.79 ms** |
-| `omlab/VLX-Decide-1.0-2B` (`engine/vlx`) | RTX 4090 (`5,700 MiB` peak VRAM) | **403.71 ms p50** (`12/12` verdicts accurate across closed-dialog & unchanged UI checks) |
-| `deepseek-chat` (`fast` / `reason` low thinking) | API session (`n = 5`) | **1,358.83 ms p50** TTFT (fast) / **1,489.22 ms p50** TTFT (`thinking=true`, `low`) |
-| `models/gemini-4-live` (16 kHz in / 24 kHz out) | Live bidirectional WebSocket | Text prompt: setup `1,622.71 ms`, first audio `2,426.12 ms`; audio prompt: setup `1,281.46 ms`, first audio `2,983.55 ms` |
+```sh
+musadesk doctor                                   # فحص الشاشة والصوت والنماذج وإعلان البيانات
+musadesk run --text-only --prompt "Describe the active window."   # أول تجربة آمنة: يشوف بس
+musadesk run                                      # جلسة تفاعلية (صوت مع Gemini Live لو المفتاح موجود)
+musadesk run --config musadesk.example.toml       # توجيه نماذج صريح
+```
 
----
+اكتب `quit` أو اضغط Escape مرتين للإيقاف، وتحريك الماوس بيرجع التحكم ليك فورًا.
 
-## Roadmap and architecture notes
+### MCP محلي (Claude Code وغيره)
 
-`v0.3.0` ships local interaction and platform fixes across every layer: eased pointer travel, native Holo `norm1000` decoding, `engine/grounder/serve.py --device`, X11 composited capture exclusion (no HUD blinking), a 5-stage animated HUD with frosted-glass cues and `--hud-scale`, reworked `SpeechOnset` handling for Windows laptop microphones, motor-aware Brain schemas with early turn finish and Gemini Live coalescing, macOS 14+ `ScreenCaptureKit`, Win32 Unicode typing pacing, `mcp --headless`, the `openai-responses` adapter, and Ubuntu 24.04 (`GLIBC 2.39`) Linux x86_64 release builds.
+```sh
+musadesk mcp --print-config
+claude mcp add musadesk -- /abs/path/to/musadesk mcp
+```
 
-Next, I am prototyping ways to cut turn-based HTTP screenshot latency (click-region ROI deltas, active-monitor scoping, persistent KV-cache-friendly visual layouts for local engines like Ollama, llama.cpp, and vLLM, plus lightweight OS state alongside pixels), keep physical takeover and local `Confirm` unchanged while lowering confirmation friction and adding tunable pacing, and advance native Wayland, macOS, and Windows support with contributors. Read the [v0.3.0 and protocol notes](https://lymvista.github.io/DeskDive/notes/v0-3-and-protocol/) (6 languages) or share benchmarks in [GitHub Discussions](https://github.com/lymvista/DeskDive/discussions).
+الأفعال محتاجة مشاهدة حديثة للشاشة على نفس الاتصال، والأفعال الخطيرة بتقف عند تأكيدك المحلي، ومفيش أداة MCP تقدر ترجع جلسة انت وقفتها.
 
----
+### التحكم من الموبايل: موصل Gemini / Claude (الوسيط)
 
-## FAQ
+الأداة فيها وسيط تستضيفه بنفسك (`relay/`) عشان Gemini أو Claude على موبايلك يتحكموا في كمبيوترك بموصل MCP مخصص. الكمبيوتر بيتصل **من عنده بس**، مفيش منافذ مفتوحة عليه ولا على الراوتر.
 
-**Does DeskDive require an NVIDIA GPU or CUDA?**
-No. Default pointer execution (`motor = "direct"`) and verification (`verify = "os"`) run without CUDA on AMD GPUs, Apple Silicon, or CPU-only machines using DeepSeek, Gemini, or Ollama. CUDA (`--device cuda:0`) only applies if you run the optional Python workers in `engine/dexter` or `engine/vlx`.
+1. **انشر الوسيط** على خادم صغير بتاعك ورا HTTPS (أوامر Docker وCaddy في القسم الإنجليزي فوق، والتفاصيل في [relay/README.md](relay/README.md)).
+2. **اقرن الكمبيوتر**: شغل `musadesk relay --url https://relay.example.com` ووافق على الكود اللي هيظهر من صفحة `/pair` بعد تسجيل الدخول.
+3. **ضيف الموصل** في Gemini (Customize ثم Connectors ثم Custom) أو Claude (Settings ثم Connectors ثم Add custom connector) بالرابط `https://relay.example.com/mcp`، وسجل دخولك كمالك الوسيط ووافق. وبعدين اسأل من موبايلك: "اوصف النافذة المفتوحة على الكمبيوتر".
 
-**Does DeskDive require macOS or a ChatGPT Pro subscription?**
-No. DeskDive ships standalone Linux, Windows, and macOS builds and works with local models or whichever API key you configure in `~/.config/musadesk/env` or TOML.
+افتراضيًا **كل** لقطة شاشة وكل فعل جاي من الموبايل بيستنى تأكيدك على الكمبيوتر، فحتى لو الوسيط اتخترق محدش يقدر يشوف أو ينفذ في صمت. خيار `--relay-allow-ungated` بيلغي ده للتحكم وانت بعيد، وما تستخدموش إلا لو قابل المخاطرة. وخليك عارف إن خادم الوسيط بيشوف اللقطات المؤكدة، فشغله على خادم بتاعك انت. توفر الموصلات المخصصة بيختلف حسب الحساب والمنطقة، والتحقق الحي لسه شغال.
 
-**Where do platform guides and contribution docs live?**
-- Platform guides: [macOS guide](docs/macos.md) · [Linux Wayland & X11 guide](docs/wayland.md) · [Website](https://lymvista.github.io/DeskDive/) · [AI crawler index `llms.txt`](llms.txt)
-- Community & governance: [GitHub Discussions](https://github.com/lymvista/DeskDive/discussions) · [CONTRIBUTING.md](CONTRIBUTING.md) · [GOVERNANCE.md](GOVERNANCE.md) · [SECURITY.md](SECURITY.md) · [Code signing policy](SECURITY.md#code-signing-policy)
-- Credits & license: [NOTICE](NOTICE) · [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES) · [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE)
+### نموذج الأمان
+
+- **بوابة تأكيد**: الضغط بالإحداثيات، Enter، اللصق، فتح البرامج والروابط، والكلمات الخطيرة بالعربي والإنجليزي محتاجة تأكيدك المحلي.
+- **حظر الشل والأدمن**: فتح PowerShell وcmd وأدوات الترمينال محظور، والكتابة مع Enter جوه ترمينال محظورة.
+- **تطبيقات محظورة افتراضيًا**: مدير كلمات السر والترمينال والبنك، ولقطات نوافذهم بتتحجب.
+- **حماية من حقن التعليمات**: محتوى الشاشة بيتعامل كبيانات مش تعليمات، مع قوائم حظر للتطبيقات والمواقع.
+- **إيقافك نهائي**: الماوس أو Escape مرتين أو زرار Stop بيوقفوا كل حاجة، ومحدش يرجعها من بعيد.
+- **مفيش تتبع**: اللقطات بتروح بس للنموذج أو الوسيط اللي انت ضبطته.
+
+### ملخص الفحص الأمني
+
+الأداة اتفحصت أمنيًا قبل الاستخدام الحقيقي (2026-12-18): [SECURITY-AUDIT.md](SECURITY-AUDIT.md) و[relay/SECURITY.md](relay/SECURITY.md). الثغرات الحرجة والعالية — تخطي بوابة الضغط بالإحداثيات، Enter من غير تأكيد، فتح الشل، غياب العربي، إلغاء الإيقاف من بعيد، مفاتيح API لعناوين غريبة، مثبتات بتنزل النسخة الأصلية، والرؤية الصامتة عن طريق الوسيط — **اتصلحت واتختبرت**. اللي باقي بصراحة: النسخ غير موقعة، مفيش حماية مفاتيح بنظام ويندوز لسه، خادم الوسيط بيشوف اللقطات المؤكدة، واقرأ ملخص التأكيد قبل ما توافق. أول استخدام يكون وانت قاعد قدام الجهاز، بمفتاح منفصل بسقف إنفاق، والنوافذ الحساسة مقفولة.
+
+### الحدود
+
+- نسخ ويندوز وماك غير موقعة (تحذيرات SmartScreen وGatekeeper).
+- لينكس Wayland: رؤية بس، التحكم الكامل على X11.
+- التأكيد الإجباري من بعيد يعني لازم تكون قدام الكمبيوتر، إلا لو اخترت `--relay-allow-ungated` صراحة.
+- سرعة رد الفعل آخرها النموذج؛ النماذج المحلية الصغيرة ممكن تكون بطيئة، والنموذج السحابي السريع عملي حاليًا بس اللقطات بتطلع بره الجهاز.
+- العربي في PowerShell القديم ممكن يظهر معكوس؛ استخدم Windows Terminal.
+
+### الترخيص والشكر
+
+MIT OR Apache-2.0. مبني على [DeskDive](https://github.com/lymvista/DeskDive) من lymvista — شكرًا ليه. شوف [NOTICE](NOTICE) و[FORK-NOTES.md](FORK-NOTES.md) و[CONTRIBUTING.md](CONTRIBUTING.md) و[SECURITY.md](SECURITY.md).
