@@ -42,7 +42,8 @@ mod linux {
         fs::write(path.with_extension("sh"), script).unwrap();
         // Concurrent forks can inherit a just-written executable's open file
         // descriptor, causing ETXTBSY. Only exec the immutable test fixture.
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test_tool.sh");
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test_tool.sh");
         symlink(fixture.canonicalize().unwrap(), &path).unwrap();
         path
     }
