@@ -91,7 +91,7 @@ jobs:
       - name: Relay tests (stdlib only)
         run: python3 -m unittest discover -s relay/tests -v
       - name: Engine test dependencies
-        run: pip install pytest httpx pillow
+        run: pip install pytest httpx pillow fastapi uvicorn
       - name: Grounder engine tests
         run: python3 -m pytest engine/grounder/test_serve.py -q
       # dexter/vlx suites need their GPU/model stacks; collect-only here
