@@ -1,0 +1,5 @@
+# Runtime state/audit contain hashed tokens and device records: never commit.
+relay-state.json
+relay-state.json.tmp-*
+relay-audit.jsonl
+__pycache__/

@@ -266,3 +266,24 @@ exposure in multi-monitor captures, key storage DPAPI/ACL (M1), loopback
 engine auth (M4), lock-screen/elevation awareness (M5), supply-chain
 hardening (M6), Windows code signing, review-prompt localization (M7).
 Supervised use only until a Windows 11 test with the owner present passes.
+
+## Appendix — MusaDesk Gemini relay audit (2026-12-18)
+
+The remote relay (`relay/relay.py` + `src/relay.rs` + MCP/gate
+integration) was audited before any deployment or live Gemini use.
+Headline result: relay origin is now confirm-all by default — every
+relayed screenshot is held for HUD confirmation before release and
+every relayed action/overlay change is confirmed, gated or not
+(`--relay-allow-ungated` is the explicit opt-out) — because the
+pre-audit gate alone left silent observe/type/labelled-click/annotate
+open to a compromised relay or prompt-injected remote model. Relay
+server fixes included pairing rate-limit bypass/state growth,
+unmetered `/mcp` auth failures, DCR registry-fill lockout (eviction +
+owner client revocation at `/pair`), queue/poller/thread/memory DoS
+caps, consent-phishing warnings + step-up login for approvals,
+plain-HTTP public-URL refusal, and a 90-day absolute refresh-family
+lifetime; PC-side fixes included the persistent replay cache
+(redelivery double-execution after restart), a tools-only method
+allowlist, and exact-localhost-only plain HTTP. Findings by severity,
+fixes, remaining medium/low risks, and verification evidence:
+`relay/SECURITY.md`.

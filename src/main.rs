@@ -14,6 +14,7 @@ use musadesk::{
         routing::{self, RoutingConfig},
     },
     overlay::{self, Overlay},
+    relay,
 };
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -128,6 +129,46 @@ enum Command {
         #[arg(long)]
         headless_i_understand_the_risk: bool,
     },
+    /// Connect out to a relay and serve desktop tools through it.
+    ///
+    /// Outbound HTTPS only (plain HTTP is refused except to localhost);
+    /// no listening socket is opened. On first run a pairing code is
+    /// shown for the owner to approve; the device identity persists in
+    /// ~/.config/musadesk/relay.json. By default every relayed
+    /// screenshot and action is confirmed by the owner on the HUD
+    /// (tools/list, session_status and session_stop are not), on top of
+    /// the MCP safety gate and physical-stop rules. Press Ctrl-C to stop.
+    #[command(after_help = examples!("relay --url https://relay.example.com", "relay"))]
+    Relay {
+        /// Relay base URL (https). Required on first run; afterwards the
+        /// persisted URL is reused. A different host mints a fresh device
+        /// identity and requires pairing again.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// Name shown during pairing. Defaults to this machine's host name.
+        #[arg(long, value_name = "NAME")]
+        device_name: Option<String>,
+        /// Do NOT confirm every relayed screenshot/action: only
+        /// gate-classified destructive actions are confirmed, like a
+        /// local MCP client. This lets a compromised relay or a
+        /// prompt-injected remote model observe the screen and perform
+        /// ungated actions (typing, labelled clicks, scrolling,
+        /// annotating) silently. Only use it if you accept that risk,
+        /// e.g. controlling the PC while away from it.
+        #[arg(long)]
+        relay_allow_ungated: bool,
+        /// Hide the HUD while relayed desktop tools stay available.
+        /// Refused on its own, exactly as for `mcp`: it removes the
+        /// on-screen Stop/Confirm while capture and input remain active,
+        /// so it additionally requires --headless-i-understand-the-risk.
+        #[arg(long)]
+        headless: bool,
+        /// Explicitly accept invisible operation: no HUD, no on-screen
+        /// Stop/Confirm, while desktop capture and input remain active.
+        /// Implies --headless.
+        #[arg(long)]
+        headless_i_understand_the_risk: bool,
+    },
     /// Register this executable's KDE desktop entry for KWin Wayland permissions.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     #[command(after_help = examples!("register", "register --overwrite"))]
@@ -159,6 +200,11 @@ fn headless_mode(command: &Command) -> Result<bool, Error> {
             ..
         }
         | Command::Mcp {
+            headless,
+            headless_i_understand_the_risk,
+            ..
+        }
+        | Command::Relay {
             headless,
             headless_i_understand_the_risk,
             ..
@@ -199,7 +245,9 @@ impl Cli {
             Command::Mcp { print_config, .. } => {
                 !print_config && !headless_mode(&self.command).unwrap_or(true)
             }
-            Command::Run { .. } => !headless_mode(&self.command).unwrap_or(true),
+            Command::Run { .. } | Command::Relay { .. } => {
+                !headless_mode(&self.command).unwrap_or(true)
+            }
             Command::Doctor { .. } => true,
             Command::Bench { gui, .. } => gui,
             #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -350,7 +398,7 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
     use std::io::IsTerminal;
 
     // These can run without a display, for conversation and tool discovery.
-    let optional_display = matches!(command, Command::Mcp { .. })
+    let optional_display = matches!(command, Command::Mcp { .. } | Command::Relay { .. })
         || (matches!(command, Command::Run { .. }) && headless_mode(command).unwrap_or(false));
     let may_ask = may_ask(
         command,
@@ -504,6 +552,36 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             control.stop().await?;
             result?;
         }
+        Command::Relay {
+            url,
+            device_name,
+            relay_allow_ungated,
+            headless,
+            headless_i_understand_the_risk,
+        } => {
+            let headless =
+                headless || headless_i_understand_the_risk || !desktop.capabilities().capture;
+            if headless && !relay_allow_ungated {
+                eprintln!(
+                    "[relay] WARNING: headless relay with confirm-all: there is                      no HUD to confirm on, so remote screenshots/actions will                      expire unconfirmed; only tools/list, session_status and                      session_stop will work. Drop --headless, or accept the                      risk with --relay-allow-ungated."
+                );
+            }
+            let control = session(desktop, models, headless, false, hud).await?;
+            let options = relay::RelayOptions {
+                url,
+                device_name,
+                allow_ungated: relay_allow_ungated,
+            };
+            let result = tokio::select! {
+                result = relay::run(control.clone(), options) => result.map_err(Error::from),
+                _ = tokio::signal::ctrl_c() => {
+                    eprintln!("[relay] stopping");
+                    Ok(())
+                }
+            };
+            control.stop().await?;
+            result?;
+        }
         Command::Doctor { .. } => unreachable!(),
         #[cfg(all(target_os = "linux", feature = "wayland"))]
         Command::Register { .. } => unreachable!(),
@@ -516,10 +594,17 @@ fn start(cli: Cli) -> Result<(), Error> {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Error> {
+    // Arabic/UTF-8 console output on Windows (no-op elsewhere). Encoding
+    // only; legacy conhost bidi limits are documented in FORK-NOTES.md.
+    relay::enable_utf8_console();
     // Refuse --headless alone before anything starts or is printed: a printed
     // config must not hand an MCP client a command that runs invisibly
     // without the explicit acknowledgement travelling with it.
     let headless = headless_mode(&cli.command)?;
+    // Refuse a non-HTTPS relay URL before any session/HUD starts.
+    if let Command::Relay { url: Some(url), .. } = &cli.command {
+        relay::validate_relay_url(url)?;
+    }
     // Printing a config must not start AppKit, initialize a desktop, or read credentials.
     if let Command::Mcp {
         print_config: true, ..
@@ -615,6 +700,17 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
     assert!(!needs_appkit(&["deskdive", "mcp", "--print-config"]));
     assert!(!needs_appkit(&["deskdive", "run", "--headless"]));
     assert!(needs_appkit(&["deskdive", "doctor"]));
+    assert!(needs_appkit(&[
+        "deskdive",
+        "relay",
+        "--url",
+        "https://x.example"
+    ]));
+    assert!(!needs_appkit(&[
+        "deskdive",
+        "relay",
+        "--headless-i-understand-the-risk"
+    ]));
 }
 
 #[test]
@@ -624,6 +720,7 @@ fn headless_alone_is_refused_and_acknowledgement_implies_headless() {
         &["deskdive", "run", "--headless"][..],
         &["deskdive", "mcp", "--headless"][..],
         &["deskdive", "mcp", "--headless", "--print-config"][..],
+        &["deskdive", "relay", "--headless"][..],
     ] {
         let error = mode(args).unwrap_err().to_string();
         assert!(
@@ -644,6 +741,8 @@ fn headless_alone_is_refused_and_acknowledgement_implies_headless() {
     );
     // The acknowledgement alone is explicit enough to imply headless.
     assert!(mode(&["deskdive", "mcp", "--headless-i-understand-the-risk"]).unwrap());
+    assert!(!mode(&["deskdive", "relay"]).unwrap());
+    assert!(mode(&["deskdive", "relay", "--headless-i-understand-the-risk"]).unwrap());
 }
 
 #[cfg(all(test, target_os = "linux"))]

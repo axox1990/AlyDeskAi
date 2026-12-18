@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""End-to-end tests for the MusaDesk relay (stdlib unittest only).
+
+Simulates a Gemini-style MCP client (discovery -> dynamic registration ->
+OAuth 2.1 authorization code + PKCE -> Streamable HTTP MCP) and a fake
+paired PC (pair/start -> owner approval -> long-poll -> respond).
+
+Run from relay/:  python3 -m unittest discover -s tests -v
+"""
+import base64
+import hashlib
+import http.client
+import json
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import relay as relay_mod  # noqa: E402
+
+OWNER_PASSWORD = "test-owner-password"
+DEVICE_ID = "test-pc-1"
+DEVICE_SECRET = "device-secret-" + "x" * 32
+SCREENSHOT_MARKER = "FAKE-SCREENSHOT-DATA-" + "A" * 64
+REDIRECT_URI = "https://gemini.example.test/oauth/callback"
+
+
+class Client:
+    """Minimal HTTP client with manual cookie/redirect handling."""
+
+    def __init__(self, port):
+        self.port = port
+        self.cookies = {}
+
+    def request(self, method, path, body=None, headers=None, form=False):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        hdrs = dict(headers or {})
+        payload = None
+        if body is not None:
+            if form:
+                payload = urllib.parse.urlencode(body)
+                hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
+            else:
+                payload = json.dumps(body)
+                hdrs.setdefault("Content-Type", "application/json")
+        if self.cookies:
+            hdrs.setdefault("Cookie", "; ".join(
+                f"{k}={v}" for k, v in self.cookies.items()))
+        conn.request(method, path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        set_cookie = resp_headers.get("set-cookie", "")
+        if set_cookie:
+            pair = set_cookie.split(";")[0]
+            name, _, value = pair.partition("=")
+            if value:
+                self.cookies[name.strip()] = value.strip()
+            else:
+                self.cookies.pop(name.strip(), None)
+        conn.close()
+        try:
+            parsed = json.loads(raw) if raw else None
+        except ValueError:
+            parsed = None
+        return resp.status, resp_headers, raw.decode("utf-8", "replace"), parsed
+
+
+def extract_csrf(page_html):
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page_html)
+    assert match, "no csrf_token in page"
+    return match.group(1)
+
+
+class FakePC(threading.Thread):
+    """Polls the relay and answers commands like the MusaDesk PC agent."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.client = Client(port)
+        self.stop_flag = threading.Event()
+        self.last_command = None
+        self.seen_params = []
+
+    def headers(self):
+        return {"X-Device-Id": DEVICE_ID,
+                "Authorization": f"Bearer {DEVICE_SECRET}"}
+
+    def run(self):
+        while not self.stop_flag.is_set():
+            status, _, _, body = self.client.request(
+                "GET", "/pc/poll?timeout=2", headers=self.headers())
+            if status != 200 or not body:
+                continue
+            cmd = body["command"]
+            self.last_command = cmd
+            self.seen_params.append((cmd["method"], cmd["params"]))
+            if cmd["method"] == "tools/list":
+                result = {"tools": [
+                    {"name": "desktop_observe", "description": "observe",
+                     "inputSchema": {"type": "object"}},
+                    {"name": "desktop_act", "description": "act",
+                     "inputSchema": {"type": "object"}}]}
+            elif cmd["params"].get("name") == "desktop_observe":
+                result = {"content": [{"type": "image", "mimeType": "image/png",
+                                       "data": SCREENSHOT_MARKER}],
+                          "structuredContent": {"max_size":
+                                                cmd["params"]["arguments"]["max_size"]}}
+            else:
+                result = {"content": [{"type": "text", "text": "done"}]}
+            self.client.request("POST", "/pc/respond",
+                                {"command_id": cmd["command_id"],
+                                 "nonce": cmd["nonce"], "result": result},
+                                headers=self.headers())
+
+
+class RelayTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        cls.state_file = root / "state.json"
+        cls.audit_file = root / "audit.jsonl"
+        config = relay_mod.Config(
+            host="127.0.0.1", port=0,
+            state_file=str(cls.state_file), audit_file=str(cls.audit_file),
+            owner_username="owner",
+            owner_password_hash=relay_mod.hash_password(OWNER_PASSWORD,
+                                                        iterations=1_000),
+            command_timeout=10, poll_max_timeout=5,
+            rate_limits={k: (10_000, 60) for k in relay_mod.Config().rate_limits},
+        )
+        cls.server = relay_mod.make_server(config)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.pc = FakePC(cls.port)
+        cls._pair_pc()
+        cls.pc.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.pc.stop_flag.set()
+        cls.server.shutdown()
+        cls.tmp.cleanup()
+
+    # -- helpers -----------------------------------------------------------
+    @classmethod
+    def _owner_login(cls, client=None):
+        client = client or Client(cls.port)
+        status, _, page, _ = client.request("GET", "/login?next=/pair")
+        assert status == 200
+        status, headers, _, _ = client.request(
+            "POST", "/login",
+            {"csrf_token": extract_csrf(page), "next": "/pair",
+             "username": "owner", "password": OWNER_PASSWORD}, form=True)
+        assert status == 302, status
+        assert "musadesk_session" in client.cookies
+        return client, headers
+
+    @classmethod
+    def _pair_pc(cls):
+        pc = Client(cls.port)
+        status, _, _, body = pc.request("POST", "/pc/pair/start", {
+            "device_id": DEVICE_ID, "device_secret": DEVICE_SECRET,
+            "device_name": "Test PC"})
+        assert status == 200 and body["status"] == "pending", body
+        cls.pairing_code = body["pairing_code"]
+        status, _, _, body = pc.request("POST", "/pc/pair/status", {
+            "device_id": DEVICE_ID, "device_secret": DEVICE_SECRET})
+        assert body["status"] == "pending"
+        owner, _ = cls._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        assert status == 200 and "Test PC" in page
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": cls.pairing_code,
+            "action": "approve"}, form=True)
+        assert status == 200 and "Paired" in page, page
+        status, _, _, body = pc.request("POST", "/pc/pair/status", {
+            "device_id": DEVICE_ID, "device_secret": DEVICE_SECRET})
+        assert body["status"] == "approved", body
+
+    def register_client(self, auth_method="none"):
+        client = Client(self.port)
+        status, _, _, body = client.request("POST", "/register", {
+            "client_name": "Gemini (simulated)",
+            "redirect_uris": [REDIRECT_URI],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": auth_method})
+        self.assertEqual(status, 201, body)
+        return body
+
+    def authorize(self, client_id, verifier=None, approve=True):
+        """Run login + consent; return (code, verifier, state)."""
+        verifier = verifier or secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state = secrets.token_urlsafe(12)
+        query = urllib.parse.urlencode({
+            "response_type": "code", "client_id": client_id,
+            "redirect_uri": REDIRECT_URI, "scope": "mcp", "state": state,
+            "code_challenge": challenge, "code_challenge_method": "S256"})
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", f"/authorize?{query}")
+        self.assertEqual(status, 200, page)
+        self.assertIn("Gemini (simulated)", page)
+        form = {"csrf_token": extract_csrf(page), "client_id": client_id,
+                "redirect_uri": REDIRECT_URI, "response_type": "code",
+                "scope": "mcp", "state": state, "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "decision": "approve" if approve else "deny"}
+        status, headers, _, _ = owner.request("POST", "/authorize", form, form=True)
+        self.assertEqual(status, 302)
+        location = urllib.parse.urlparse(headers["location"])
+        params = {k: v[0] for k, v in urllib.parse.parse_qs(location.query).items()}
+        self.assertEqual(params.get("state"), state)
+        return params, verifier
+
+    def get_tokens(self):
+        registration = self.register_client()
+        params, verifier = self.authorize(registration["client_id"])
+        self.assertIn("code", params)
+        client = Client(self.port)
+        status, _, _, body = client.request("POST", "/token", {
+            "grant_type": "authorization_code", "code": params["code"],
+            "redirect_uri": REDIRECT_URI, "client_id": registration["client_id"],
+            "code_verifier": verifier}, form=True)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["expires_in"], 3600)
+        return registration, body
+
+    def mcp(self, token, payload):
+        client = Client(self.port)
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return client.request("POST", "/mcp", payload, headers=headers)
+
+    # -- tests ---------------------------------------------------------------
+    def test_discovery_documents(self):
+        client = Client(self.port)
+        status, headers, _, body = client.request(
+            "GET", "/.well-known/oauth-authorization-server")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["code_challenge_methods_supported"], ["S256"])
+        self.assertTrue(body["authorization_endpoint"].endswith("/authorize"))
+        self.assertTrue(body["registration_endpoint"].endswith("/register"))
+        status, _, _, body = client.request(
+            "GET", "/.well-known/oauth-protected-resource")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["resource"].endswith("/mcp"))
+        self.assertEqual(headers["x-content-type-options"], "nosniff")
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+
+    def test_session_cookie_flags_and_bad_login(self):
+        client = Client(self.port)
+        status, _, page, _ = client.request("GET", "/login")
+        status, headers, page, _ = client.request("POST", "/login", {
+            "csrf_token": extract_csrf(page), "next": "/pair",
+            "username": "owner", "password": "wrong"}, form=True)
+        self.assertIn("Invalid username or password", page)
+        self.assertNotIn("musadesk_session", client.cookies)
+        _, headers = self._owner_login()
+        cookie = headers["set-cookie"]
+        for flag in ("HttpOnly", "Secure", "SameSite=Lax"):
+            self.assertIn(flag, cookie)
+
+    def test_csrf_required_on_owner_forms(self):
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": "bogus", "code": "ABCD-EFGH", "action": "approve"},
+            form=True)
+        self.assertEqual(status, 400)
+        self.assertIn("CSRF", page)
+
+    def test_wrong_pairing_code_rejected(self):
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": "ZZZZ-ZZZZ",
+            "action": "approve"}, form=True)
+        self.assertIn("not recognised", page)
+
+    def test_full_mcp_flow(self):
+        _, tokens = self.get_tokens()
+        token = tokens["access_token"]
+
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                       "clientInfo": {"name": "Gemini", "version": "1"}}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(body["result"]["serverInfo"]["name"], "musadesk-relay")
+
+        status, _, raw, _ = self.mcp(token, {
+            "jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.assertEqual(status, 202)
+        self.assertEqual(raw, "")
+
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
+        self.assertEqual(body["result"], {})
+
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+        self.assertEqual(status, 200, body)
+        names = [t["name"] for t in body["result"]["tools"]]
+        self.assertIn("desktop_observe", names)
+
+        # Oversized observe request must be clamped before reaching the PC.
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "desktop_observe",
+                       "arguments": {"max_size": [3840, 2160]}}})
+        self.assertEqual(status, 200, body)
+        forwarded = body["result"]["structuredContent"]["max_size"]
+        self.assertLessEqual(forwarded[0], 1280)
+        self.assertLessEqual(forwarded[1], 800)
+
+        # Missing max_size is forced to the cap, never full resolution.
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "desktop_observe", "arguments": {}}})
+        self.assertEqual(body["result"]["structuredContent"]["max_size"],
+                         [1280, 800])
+
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "desktop_act", "arguments": {}}})
+        self.assertEqual(body["result"]["content"][0]["text"], "done")
+
+        status, _, _, body = self.mcp(token, {
+            "jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {}})
+        self.assertEqual(body["error"]["code"], -32601)
+
+    def test_mcp_requires_valid_token(self):
+        status, headers, _, _ = self.mcp(None, {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        self.assertEqual(status, 401)
+        self.assertIn("oauth-protected-resource", headers["www-authenticate"])
+        status, _, _, _ = self.mcp("mdr_at_bogus", {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        self.assertEqual(status, 401)
+
+    def test_pkce_failure_burns_code_and_code_reuse_rejected(self):
+        registration = self.register_client()
+        params, verifier = self.authorize(registration["client_id"])
+        client = Client(self.port)
+        status, _, _, body = client.request("POST", "/token", {
+            "grant_type": "authorization_code", "code": params["code"],
+            "redirect_uri": REDIRECT_URI, "client_id": registration["client_id"],
+            "code_verifier": "w" * 64}, form=True)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "invalid_grant")
+        # Even the correct verifier cannot redeem the burned code now.
+        status, _, _, body = client.request("POST", "/token", {
+            "grant_type": "authorization_code", "code": params["code"],
+            "redirect_uri": REDIRECT_URI, "client_id": registration["client_id"],
+            "code_verifier": verifier}, form=True)
+        self.assertEqual(status, 400)
+
+    def test_authorize_rejects_unregistered_redirect_and_no_pkce(self):
+        registration = self.register_client()
+        owner, _ = self._owner_login()
+        query = urllib.parse.urlencode({
+            "response_type": "code", "client_id": registration["client_id"],
+            "redirect_uri": "https://evil.example.test/cb",
+            "code_challenge": "a" * 43, "code_challenge_method": "S256"})
+        status, headers, page, _ = owner.request("GET", f"/authorize?{query}")
+        self.assertEqual(status, 400)          # no open redirect
+        self.assertNotIn("location", headers)
+        query = urllib.parse.urlencode({
+            "response_type": "code", "client_id": registration["client_id"],
+            "redirect_uri": REDIRECT_URI, "state": "s1"})
+        status, headers, _, _ = owner.request("GET", f"/authorize?{query}")
+        self.assertEqual(status, 302)
+        self.assertIn("error=invalid_request", headers["location"])
+
+    def test_consent_deny(self):
+        registration = self.register_client()
+        params, _ = self.authorize(registration["client_id"], approve=False)
+        self.assertEqual(params.get("error"), "access_denied")
+        self.assertNotIn("code", params)
+
+    def test_refresh_rotation_and_reuse_revokes_family(self):
+        registration, tokens = self.get_tokens()
+        client = Client(self.port)
+        status, _, _, rotated = client.request("POST", "/token", {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 200, rotated)
+        self.assertNotEqual(rotated["refresh_token"], tokens["refresh_token"])
+        # Reusing the old refresh token is treated as theft.
+        status, _, _, body = client.request("POST", "/token", {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 400)
+        # The whole family, including the freshly rotated access token, dies.
+        status, _, _, _ = self.mcp(rotated["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 401)
+
+    def test_revocation(self):
+        registration, tokens = self.get_tokens()
+        client = Client(self.port)
+        status, _, _, _ = client.request("POST", "/revoke", {
+            "token": tokens["access_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 200)
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 401)
+        # Unknown tokens still get 200 (RFC 7009).
+        status, _, _, _ = client.request("POST", "/revoke",
+                                         {"token": "nope"}, form=True)
+        self.assertEqual(status, 200)
+
+    def test_pc_auth_failures_and_replay_rejected(self):
+        _, tokens = self.get_tokens()
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        self.assertEqual(status, 200)
+        cmd = self.pc.last_command
+        self.assertIsNotNone(cmd)
+        pc = Client(self.port)
+        # Replay of the already-answered command -> 409.
+        status, _, _, body = pc.request("POST", "/pc/respond", {
+            "command_id": cmd["command_id"], "nonce": cmd["nonce"],
+            "result": {"tools": []}}, headers=self.pc.headers())
+        self.assertEqual(status, 409, body)
+        # Wrong nonce / wrong secret / unknown command.
+        status, _, _, _ = pc.request("POST", "/pc/respond", {
+            "command_id": cmd["command_id"], "nonce": "wrong",
+            "result": {}}, headers=self.pc.headers())
+        self.assertIn(status, (403, 409))
+        status, _, _, _ = pc.request(
+            "GET", "/pc/poll?timeout=0",
+            headers={"X-Device-Id": DEVICE_ID,
+                     "Authorization": "Bearer wrong-secret-wrong-secret"})
+        self.assertEqual(status, 401)
+        status, _, _, _ = pc.request("POST", "/pc/respond", {
+            "command_id": "0" * 32, "nonce": "x", "result": {}},
+            headers=self.pc.headers())
+        self.assertEqual(status, 404)
+
+    def test_no_secrets_at_rest_or_in_audit(self):
+        _, tokens = self.get_tokens()
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "desktop_observe", "arguments": {}}})
+        self.assertEqual(status, 200)
+        state_text = self.state_file.read_text()
+        audit_text = self.audit_file.read_text()
+        for secret in (OWNER_PASSWORD, DEVICE_SECRET, tokens["access_token"],
+                       tokens["refresh_token"], SCREENSHOT_MARKER):
+            self.assertNotIn(secret, state_text)
+            self.assertNotIn(secret, audit_text)
+        self.assertIn("mcp_command_ok", audit_text)
+
+    def test_body_size_cap_and_bad_json(self):
+        _, tokens = self.get_tokens()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn.request("POST", "/mcp", body=b"x" * (300 * 1024), headers={
+            "Authorization": f"Bearer {tokens['access_token']}",
+            "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 413)
+        client = Client(self.port)
+        status, _, _, _ = client.request("POST", "/register",
+                                         {"redirect_uris": ["http://evil.test/cb"]})
+        self.assertEqual(status, 400)
+
+
+    def test_redirect_uri_userinfo_and_control_rejected(self):
+        client = Client(self.port)
+        for uri in ("https://gemini.example.test@evil.example.test/cb",
+                    "https://evil.example.test/cb\r\nSet-Cookie: x",
+                    "https://evil.example.test\\@gemini.example.test/cb"):
+            status, _, _, _ = client.request(
+                "POST", "/register", {"redirect_uris": [uri]})
+            self.assertEqual(status, 400, uri)
+
+    def test_client_revocation_kills_tokens(self):
+        registration, tokens = self.get_tokens()
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        self.assertEqual(status, 200)
+        self.assertIn("Registered clients", page)
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "action": "revoke_client",
+            "client_id": registration["client_id"]}, form=True)
+        self.assertIn("tokens are dead", page)
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 401)
+        # Refresh is dead too.
+        client = Client(self.port)
+        status, _, _, _ = client.request("POST", "/token", {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 401)
+
+    def test_step_up_required_for_pair_approve(self):
+        owner, _ = self._owner_login()
+        # Backdate this session's password login beyond the step-up window.
+        relay = self.server.relay
+        digest = relay_mod.sha256_hex(owner.cookies["musadesk_session"])
+        with relay.state.lock:
+            relay.state.data["sessions"][digest]["auth_time"] = (
+                relay_mod.now() - relay_mod.STEP_UP_TTL - 60)
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, headers, _, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": "ABCD-EFGH",
+            "action": "approve"}, form=True)
+        self.assertEqual(status, 302)
+        self.assertIn("/login", headers["location"])
+
+    def test_refresh_family_absolute_expiry(self):
+        registration, tokens = self.get_tokens()
+        relay = self.server.relay
+        digest = relay_mod.sha256_hex(tokens["refresh_token"])
+        with relay.state.lock:
+            relay.state.data["refresh_tokens"][digest]["family_created"] = (
+                relay_mod.now() - relay_mod.REFRESH_FAMILY_TTL - 60)
+        client = Client(self.port)
+        status, _, _, body = client.request("POST", "/token", {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 400)
+        self.assertIn("family expired", body["error_description"])
+
+    def test_dcr_registry_evicts_never_authorized(self):
+        relay = self.server.relay
+        with relay.state.lock:
+            clients = relay.state.data["clients"]
+            filler = 0
+            while len(clients) < relay_mod.MAX_CLIENTS:
+                clients[f"filler-{filler}"] = {
+                    "redirect_uris": ["https://evil.example.test/cb"],
+                    "name": "filler", "auth_method": "none",
+                    "created": relay_mod.now() - relay_mod.UNUSED_CLIENT_TTL - 60,
+                    "authorized": False, "secret_hash": ""}
+                filler += 1
+        registration = self.register_client()
+        self.assertIn("client_id", registration)
+        with relay.state.lock:
+            self.assertNotIn("filler-0", relay.state.data["clients"])
+
+
+class UnitTestCase(unittest.TestCase):
+    def test_password_hash_roundtrip(self):
+        stored = relay_mod.hash_password("hunter2", iterations=1_000)
+        self.assertTrue(stored.startswith("pbkdf2_sha256$1000$"))
+        self.assertTrue(relay_mod.verify_password_hash("hunter2", stored))
+        self.assertFalse(relay_mod.verify_password_hash("hunter3", stored))
+        self.assertFalse(relay_mod.verify_password_hash("hunter2", "garbage"))
+
+    def test_clamp_observe(self):
+        params = relay_mod.clamp_observe_params(
+            {"name": "desktop_observe", "arguments": {"max_size": [800, 600]}})
+        self.assertEqual(params["arguments"]["max_size"], [800, 600])
+        params = relay_mod.clamp_observe_params(
+            {"name": "desktop_observe", "arguments": {"max_size": [1280, 1600]}})
+        self.assertEqual(params["arguments"]["max_size"], [640, 800])
+        params = relay_mod.clamp_observe_params(
+            {"name": "desktop_observe", "arguments": {"max_size": "huge"}})
+        self.assertEqual(params["arguments"]["max_size"], [1280, 800])
+
+    def test_command_redelivered_after_grace_until_answered(self):
+        queue = relay_mod.CommandQueue()
+        cmd = relay_mod.Command(
+            command_id="c1", device_id="pc", nonce="n1",
+            method="tools/list", params={}, tool_name="",
+            created=relay_mod.now(), expires=relay_mod.now() + 60)
+        queue.enqueue(cmd)
+        self.assertIs(queue.poll("pc", 0), cmd)
+        # Immediately re-polling does not redeliver.
+        self.assertIsNone(queue.poll("pc", 0))
+        # After the grace (zombie poller / restarted PC), it redelivers.
+        cmd.delivered_at -= relay_mod.REDELIVER_AFTER_SECS + 1
+        self.assertIs(queue.poll("pc", 0), cmd)
+        # Answering is still exactly-once.
+        self.assertEqual(queue.respond("pc", "c1", "n1", {"tools": []}, None)[0], 200)
+        self.assertEqual(queue.respond("pc", "c1", "n1", {"tools": []}, None)[0], 409)
+        self.assertIsNone(queue.poll("pc", 0))
+
+    def test_command_queue_cap(self):
+        queue = relay_mod.CommandQueue()
+        for i in range(relay_mod.MAX_PENDING_COMMANDS):
+            cmd = relay_mod.Command(
+                command_id=f"c{i}", device_id="pc", nonce=f"n{i}",
+                method="tools/list", params={}, tool_name="",
+                created=relay_mod.now(), expires=relay_mod.now() + 60)
+            self.assertTrue(queue.enqueue(cmd))
+        overflow = relay_mod.Command(
+            command_id="overflow", device_id="pc", nonce="nx",
+            method="tools/list", params={}, tool_name="",
+            created=relay_mod.now(), expires=relay_mod.now() + 60)
+        self.assertFalse(queue.enqueue(overflow))
+
+    def test_rate_limiter_key_cap(self):
+        limiter = relay_mod.RateLimiter({"bucket": (100, 3600)})
+        limiter.MAX_KEYS = 5
+        for i in range(5):
+            self.assertTrue(limiter.allow("bucket", f"k{i}")[0])
+        # A sixth distinct (attacker-rotated) key fails closed.
+        self.assertFalse(limiter.allow("bucket", "k-new")[0])
+        # Existing keys still work.
+        self.assertTrue(limiter.allow("bucket", "k0")[0])
+
+    def test_public_url_must_be_https_off_loopback(self):
+        cfg = relay_mod.Config(
+            owner_password_plain="a-long-enough-password",
+            public_url="http://relay.example.com")
+        with self.assertRaises(SystemExit):
+            cfg.check_owner_config()
+        cfg.public_url = "http://127.0.0.1:8080"
+        cfg.check_owner_config()  # loopback dev is fine
+        cfg.public_url = "https://relay.example.com"
+        cfg.check_owner_config()
+
+    def test_rate_limiter(self):
+        limiter = relay_mod.RateLimiter({"bucket": (2, 60)})
+        self.assertTrue(limiter.allow("bucket", "k")[0])
+        self.assertTrue(limiter.allow("bucket", "k")[0])
+        allowed, retry = limiter.allow("bucket", "k")
+        self.assertFalse(allowed)
+        self.assertGreater(retry, 0)
+        self.assertTrue(limiter.allow("bucket", "other")[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

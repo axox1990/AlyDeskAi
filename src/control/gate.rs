@@ -800,6 +800,52 @@ pub(super) fn summary_in(update: &Update, context: Context<'_>) -> String {
             _ if destructive(expected_effect) => expected_effect.clone(),
             _ => format!("{intent} {target}"),
         },
+        // Ungated locally, but relay-origin actions are all confirmed:
+        // the summary must say what will actually happen, never a
+        // generic "reviewing" the owner would have to approve blind.
+        Update::Ready(Action::Move { target }) => {
+            format!("Move pointer to {}", describe_target(target))
+        }
+        Update::Ready(Action::Scroll { target, delta }) => {
+            format!("Scroll {delta} at {}", describe_target(target))
+        }
+        Update::Ready(Action::Inspect { target }) => match target {
+            Some(target) => format!("Inspect {}", describe_target(target)),
+            None => "Inspect screen".to_owned(),
+        },
+        Update::Ready(Action::Wait(duration)) => {
+            format!("Wait {:.1}s", duration.as_secs_f64())
+        }
+        Update::Ready(Action::Label { at, text }) => {
+            format!(
+                "Draw label \"{}\" at ({:.3}, {:.3})",
+                truncate(text.trim(), 60),
+                at.x,
+                at.y
+            )
+        }
+        Update::Ready(Action::Circle { center, .. }) => {
+            format!("Draw circle at ({:.3}, {:.3})", center.x, center.y)
+        }
+        Update::Ready(Action::Box { bounds }) => {
+            format!(
+                "Draw box at ({}, {}) {}x{}",
+                bounds.x, bounds.y, bounds.width, bounds.height
+            )
+        }
+        Update::Ready(Action::Arrow { from, to }) => {
+            format!(
+                "Draw arrow from ({:.3}, {:.3}) to ({:.3}, {:.3})",
+                from.x, from.y, to.x, to.y
+            )
+        }
+        Update::Ready(Action::Clear) => "Clear overlay drawings".to_owned(),
+        Update::SceneDelta { changes, .. } if changes.is_empty() => {
+            "Clear overlay drawings".to_owned()
+        }
+        Update::SceneDelta { changes, .. } => {
+            format!("Draw {} overlay shape(s)", changes.len())
+        }
         _ => crate::ui_copy::STATUS_REVIEWING.to_owned(),
     };
     detail.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1238,6 +1284,27 @@ mod tests {
         assert_eq!(
             summary(&semantic("open_url", "https://example.org/x?y=1")),
             "Open URL: https://example.org/x?y=1"
+        );
+        // Relay-confirmed ungated actions describe themselves.
+        assert_eq!(
+            summary(&Update::Ready(Action::Scroll {
+                target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+                delta: -3,
+            })),
+            "Scroll -3 at (0.500, 0.500)"
+        );
+        assert_eq!(
+            summary(&Update::Ready(Action::Move {
+                target: Target::Query("Inbox".into()),
+            })),
+            "Move pointer to Inbox"
+        );
+        assert_eq!(
+            summary(&Update::SceneDelta {
+                base_revision: 0,
+                changes: vec![],
+            }),
+            "Clear overlay drawings"
         );
         let drag = Update::Ready(Action::Drag {
             from: Target::Point(NormPoint { x: 0.1, y: 0.2 }),

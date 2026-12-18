@@ -67,6 +67,27 @@ struct McpState {
 
 type SharedState = Arc<Mutex<McpState>>;
 
+/// Where an MCP connection's commands originate, and therefore how much
+/// owner confirmation they need. A local stdio client is a process the
+/// owner launched on this machine; a relay connection is a remote model
+/// (e.g. Gemini) reached through a network relay, where relay compromise
+/// or screen-content prompt injection must not silently observe or act.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpOrigin {
+    /// Local client: gate-classified destructive actions are confirmed.
+    #[default]
+    Local,
+    /// Relay client, default: `desktop_observe` frames are released only
+    /// after owner confirmation, and every `desktop_act` /
+    /// `overlay_annotate` is confirmed, gated or not. `tools/list`,
+    /// `session_status` and `session_stop` stay unconfirmed (discovery,
+    /// read-only state, and the fail-safe halt).
+    RemoteConfirmAll,
+    /// Relay client with the owner's explicit opt-out: only
+    /// gate-classified actions are confirmed, exactly like local.
+    RemoteGateOnly,
+}
+
 /// All desktop requests go through the owner. Stdout is reserved for JSON-RPC.
 pub async fn serve_stdio(control: ControlHandle) -> Result<(), McpError> {
     serve_rw(control, BufReader::new(io::stdin()), io::stdout()).await
@@ -87,8 +108,18 @@ impl Packet {
 /// Run the stdio protocol on any pair of asynchronous streams.
 pub async fn serve_rw(
     control: ControlHandle,
+    reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+) -> Result<(), McpError> {
+    serve_rw_with_origin(control, reader, writer, McpOrigin::Local).await
+}
+
+/// `serve_rw` for a connection with a known origin (the relay client).
+pub async fn serve_rw_with_origin(
+    control: ControlHandle,
     mut reader: impl AsyncBufRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
+    origin: McpOrigin,
 ) -> Result<(), McpError> {
     let state: SharedState = Arc::default();
     let mut lines = LineReader::default();
@@ -105,7 +136,7 @@ pub async fn serve_rw(
         };
         // Keep ordinary requests and responses ordered. A stop must still reach
         // the owner while a slow action or capture is waiting on the same pipe.
-        let active = frame(&control, &state, packet);
+        let active = frame(&control, &state, packet, origin);
         tokio::pin!(active);
         let response = loop {
             tokio::select! {
@@ -115,7 +146,7 @@ pub async fn serve_rw(
                     let Some(mut next) = read? else { eof = true; continue; };
                     if next.calls("session_stop")
                         && !matches!(control.status().await?.state, SessionState::Paused | SessionState::Terminated | SessionState::Editing) {
-                        let Some(reply) = frame(&control, &state, next).await else { continue; };
+                        let Some(reply) = frame(&control, &state, next, origin).await else { continue; };
                         next = Packet::Response(reply);
                     }
                     queued.push_back(next);
@@ -216,7 +247,12 @@ fn error(code: i32, message: impl Into<String>) -> Value {
     json!({"code": code, "message": message.into()})
 }
 
-async fn frame(control: &ControlHandle, state: &SharedState, packet: Packet) -> Option<Value> {
+async fn frame(
+    control: &ControlHandle,
+    state: &SharedState,
+    packet: Packet,
+    origin: McpOrigin,
+) -> Option<Value> {
     let request = match packet {
         Packet::Request(request) => request,
         Packet::Response(response) => return Some(response),
@@ -232,7 +268,7 @@ async fn frame(control: &ControlHandle, state: &SharedState, packet: Packet) -> 
     // Notifications carry no id. In particular, never run a fire-and-forget mutation.
     let id = id?;
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let response = match dispatch(control, state, method?, params).await {
+    let response = match dispatch(control, state, method?, params, origin).await {
         Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
         Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
     };
@@ -244,6 +280,7 @@ async fn dispatch(
     state: &SharedState,
     method: &str,
     params: Value,
+    origin: McpOrigin,
 ) -> Result<Value, Value> {
     if !params.is_object() {
         return Err(error(-32602, "Invalid params"));
@@ -261,7 +298,7 @@ async fn dispatch(
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/call" => call(control, state, params).await,
+        "tools/call" => call(control, state, params, origin).await,
         "tools/list" => Ok(json!({"tools":tools()})),
         _ => Err(error(-32601, "Method not found")),
     }
@@ -491,6 +528,7 @@ async fn call(
     control: &ControlHandle,
     state: &SharedState,
     request: Value,
+    origin: McpOrigin,
 ) -> Result<Value, Value> {
     let name = request["name"]
         .as_str()
@@ -546,7 +584,12 @@ async fn call(
     let (header, update) = match name {
         "desktop_observe" => {
             let capture = capture_params(args)?;
-            let observation = control.observe(capture).await.map_err(control_error)?;
+            let observation = if origin == McpOrigin::RemoteConfirmAll {
+                control.observe_remote(capture).await
+            } else {
+                control.observe(capture).await
+            }
+            .map_err(control_error)?;
             state.lock().unwrap().last_observation =
                 Some((observation.observation_id, tokio::time::Instant::now()));
             return screenshot(envelope(&status), observation).await;
@@ -568,10 +611,12 @@ async fn call(
             (header, update)
         }
     };
-    let outcome = control
-        .submit(header, update)
-        .await
-        .map_err(control_error)?;
+    let outcome = if origin == McpOrigin::RemoteConfirmAll {
+        control.submit_remote(header, update).await
+    } else {
+        control.submit(header, update).await
+    }
+    .map_err(control_error)?;
     // An executed action changes the screen the observation described, so
     // it cannot fence another action: the client must re-observe. (Annotate
     // is already fenced by the scene-revision bump.)

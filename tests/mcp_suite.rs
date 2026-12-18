@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use musadesk::{
     control::{ControlHandle, SessionState},
     desktop::{InputKind, Primitive},
-    mcp::serve_rw,
+    mcp::{McpOrigin, serve_rw, serve_rw_with_origin},
     overlay::PillState,
     ui_copy::ERR_MCP_BLOCKED,
 };
@@ -90,6 +90,25 @@ impl Client {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (reader, writer) = tokio::io::split(server);
         let task = tokio::spawn(serve_rw(control.clone(), BufReader::new(reader), writer));
+        let (read_half, write_half) = tokio::io::split(client);
+        Self {
+            writer: write_half,
+            lines: BufReader::new(read_half).lines(),
+            task,
+            next_id: 1,
+        }
+    }
+
+    fn start_remote(control: &ControlHandle) -> Self {
+        use tokio::io::BufReader;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (reader, writer) = tokio::io::split(server);
+        let task = tokio::spawn(serve_rw_with_origin(
+            control.clone(),
+            BufReader::new(reader),
+            writer,
+            McpOrigin::RemoteConfirmAll,
+        ));
         let (read_half, write_half) = tokio::io::split(client);
         Self {
             writer: write_half,
@@ -482,4 +501,115 @@ async fn invalid_capture_constraints_never_default_to_an_unscoped_screenshot() {
         assert_eq!(reply["error"]["code"], -32602);
     }
     assert!(!io.trace.lock().unwrap().contains(&"observe"));
+}
+
+async fn wait_reviewing(control: &ControlHandle) -> u64 {
+    for _ in 0..200 {
+        let status = control.status().await.unwrap();
+        if status.state == SessionState::Reviewing {
+            return status.review_id.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("never entered Reviewing");
+}
+
+async fn confirm_when_ready(control: &ControlHandle, review_id: u64) {
+    for _ in 0..200 {
+        if control.confirm_review(review_id).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("confirm never landed");
+}
+
+#[tokio::test]
+async fn remote_confirm_all_holds_observe_and_ungated_act_until_owner_confirms() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let mut client = Client::start_remote(&control);
+
+    // Discovery and read-only status need no confirmation.
+    let list = client.call("session_status", json!({})).await;
+    assert_eq!(list["result"]["isError"], false);
+
+    // Observe: captured locally but held; no reply until owner confirms.
+    let id = client.next_id;
+    client.next_id += 1;
+    client.send(&call(id, "desktop_observe", json!({}))).await;
+    let review_id = wait_reviewing(&control).await;
+    confirm_when_ready(&control, review_id).await;
+    let reply = client.recv().await;
+    assert_eq!(reply["id"], id);
+    assert_eq!(reply["result"]["content"][1]["mimeType"], "image/png");
+    let meta: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let envelope = meta["envelope"].clone();
+
+    // An ungated scroll is still held for confirmation in remote mode.
+    let id = client.next_id;
+    client.next_id += 1;
+    client
+        .send(&call(
+            id,
+            "desktop_act",
+            json!({"envelope": envelope,
+                   "action": {"scroll": {"target": {"point": {"x": 0.5, "y": 0.5}}, "delta": 3}}}),
+        ))
+        .await;
+    let review_id = wait_reviewing(&control).await;
+    let reply = client.recv().await;
+    assert_eq!(reply["id"], id);
+    assert_eq!(
+        reply["result"]["structuredContent"]["status"], "reviewing",
+        "{reply}"
+    );
+    assert!(
+        io.applied.lock().unwrap().is_empty(),
+        "ungated remote action executed before confirmation"
+    );
+    confirm_when_ready(&control, review_id).await;
+    for _ in 0..200 {
+        if !io.applied.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !io.applied.lock().unwrap().is_empty(),
+        "confirmed remote action never executed"
+    );
+    client.finish().await;
+}
+
+#[tokio::test]
+async fn remote_held_observe_is_discarded_by_stop_and_cannot_resume() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let mut client = Client::start_remote(&control);
+    let id = client.next_id;
+    client.next_id += 1;
+    client.send(&call(id, "desktop_observe", json!({}))).await;
+    let _review_id = wait_reviewing(&control).await;
+    // session_stop preempts the held observation and needs no confirmation.
+    let stop_id = client.next_id;
+    client.next_id += 1;
+    client.send(&call(stop_id, "session_stop", json!({}))).await;
+    let observe_reply = client.recv().await;
+    assert_eq!(observe_reply["id"], id);
+    assert!(
+        observe_reply.get("error").is_some(),
+        "held screenshot was released after stop: {observe_reply}"
+    );
+    let stop_reply = client.recv().await;
+    assert_eq!(stop_reply["id"], stop_id);
+    assert_eq!(
+        control.status().await.unwrap().state,
+        SessionState::Terminated
+    );
+    // No MCP path resumes a stopped session, remote or otherwise.
+    let reply = client.call("desktop_observe", json!({})).await;
+    assert!(reply.get("error").is_some(), "{reply}");
+    client.finish().await;
 }

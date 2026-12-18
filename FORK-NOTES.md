@@ -104,3 +104,63 @@ destructive actions pause for an on-screen Confirm.
 - Internal identifiers (X11 atoms, KWin desktop file, env vars passed to
   child processes, upstream links/assets) intentionally left unchanged
   where renaming would break compatibility or attribution.
+
+## PC relay client mode (`musadesk relay`, 2026-12-18)
+
+- `musadesk relay --url https://…` dials **out** to a relay over HTTPS
+  only (plain HTTP refused except to localhost for development; redirects
+  refused so the device secret cannot be bounced to another origin). No
+  listening socket is opened on the PC.
+- First run shows a prominent pairing code for the owner to approve;
+  `device_id`/`device_secret`/`url` persist in
+  `~/.config/musadesk/relay.json` (0600 on Unix, atomic write; the secret
+  is never logged). Re-running without `--url` reuses the persisted relay;
+  pointing at a different host mints a fresh identity so the old secret is
+  never sent to a new server.
+- Relayed JSON-RPC commands are forwarded into the local MCP server
+  over an in-process duplex pipe with a remote-origin policy
+  (`mcp::McpOrigin::RemoteConfirmAll`, 2026-12-18 audit): every
+  relayed screenshot is held until the owner confirms its release on
+  the HUD, and every relayed action/overlay change is confirmed,
+  gated or not; remembered approvals never downgrade a remote review.
+  `tools/list`/`session_status`/`session_stop` stay unconfirmed.
+  `--relay-allow-ungated` opts back into local-MCP behaviour with a
+  loud warning. `--headless` alone is refused exactly as for `mcp`;
+  headless + confirm-all can only list/status/stop (warned at startup).
+  Full audit and remaining risks: `relay/SECURITY.md`.
+- Integrated with `relay/relay.py` (the contract reference) on 2026-12-18:
+  `POST /pc/pair/status` status enum, `pairing_code`/`already_paired`,
+  single-command poll (`204` or `{command:{command_id,nonce,method,
+  params,expires_at}}`, JSON-RPC request synthesized with
+  `id=command_id`), `X-Device-Id` + `Authorization: Bearer` auth, and
+  `result` XOR `error` respond payloads. Verified end-to-end on loopback
+  with the real binary (headless ack, temp HOME): owner approval, OAuth
+  DCR + PKCE as a simulated Gemini, `tools/list`, `tools/call
+  session_status`, unknown-tool error, and a client restart reusing the
+  persisted identity. That restart exposed a relay bug — a zombie
+  long-poll from the dead client could steal a command — fixed by
+  redelivering delivered-but-unanswered commands after 5 s (respond
+  stays exactly-once). Not deployed; live Gemini connector untested.
+- Client-side hardening: commands must carry a fresh `expires_at` and a
+  never-seen nonce (replay cache persisted in `relay-replay.json` next
+  to `relay.json`, so a restart or second instance cannot re-execute a
+  redelivered command; replays get no response), only
+  `tools/list`/`tools/call` are accepted from the relay, sizes are
+  capped at every hop, `desktop_observe` is clamped to at most 1280×800
+  (screenshot minimization, including when `max_size` is omitted),
+  reconnect uses exponential backoff, and the stderr audit log records
+  tool name + outcome only — never screenshot or text content.
+
+## Arabic / RTL console output on Windows
+
+- MusaDesk sets the Windows console input/output code pages to UTF-8
+  (65001) at startup, so Arabic text is not mangled by a legacy OEM code
+  page. This is a no-op on Linux/macOS and when no console is attached.
+- **Remaining limitation:** code page ≠ rendering. Legacy conhost and
+  Windows PowerShell 5.1 do not perform proper bidirectional reordering
+  or Arabic letter shaping, so Arabic may still display reversed or with
+  disconnected letters there even though the underlying bytes are correct
+  UTF-8. Use **Windows Terminal** (with PowerShell 7) for correct RTL
+  display. We deliberately do not apply visual-order reversal hacks: they
+  corrupt copy/paste and any redirected log file. Pairing codes and audit
+  lines are Latin/digits and are unaffected either way.

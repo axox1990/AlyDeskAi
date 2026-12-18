@@ -247,8 +247,13 @@ enum Control {
 }
 
 enum Request {
-    Observe(CaptureRequest, Reply<Observation>),
-    Submit(Instant, Envelope, Update, Reply<ResultMsg>),
+    /// `remote` = relay-origin: the screenshot is captured locally but
+    /// only released to the caller after owner confirmation on the HUD.
+    Observe(CaptureRequest, Reply<Observation>, bool),
+    /// `remote` = relay-origin: every action is held for owner
+    /// confirmation, not only gate-classified destructive ones, and
+    /// remembered approvals never downgrade it.
+    Submit(Instant, Envelope, Update, Reply<ResultMsg>, bool),
 }
 
 /// Clones address the same owner. Only start_control creates a session.
@@ -305,7 +310,16 @@ impl ControlHandle {
     }
 
     pub async fn observe(&self, request: CaptureRequest) -> Result<Observation, ControlError> {
-        ask(&self.requests, |tx| Request::Observe(request, tx)).await
+        ask(&self.requests, |tx| Request::Observe(request, tx, false)).await
+    }
+
+    /// Relay-origin observation: capture, then hold the frame until the
+    /// owner confirms release on the HUD (or it expires and is discarded).
+    pub async fn observe_remote(
+        &self,
+        request: CaptureRequest,
+    ) -> Result<Observation, ControlError> {
+        ask(&self.requests, |tx| Request::Observe(request, tx, true)).await
     }
 
     pub async fn command(&self, text: String) -> Result<(), ControlError> {
@@ -319,6 +333,26 @@ impl ControlHandle {
         envelope: Envelope,
         update: Update,
     ) -> Result<ResultMsg, ControlError> {
+        self.submit_origin(envelope, update, false).await
+    }
+
+    /// Relay-origin submission: forced owner review for every action
+    /// (see `Request::Submit`). Stop still goes straight to the halt:
+    /// stopping must never wait for confirmation.
+    pub async fn submit_remote(
+        &self,
+        envelope: Envelope,
+        update: Update,
+    ) -> Result<ResultMsg, ControlError> {
+        self.submit_origin(envelope, update, true).await
+    }
+
+    async fn submit_origin(
+        &self,
+        envelope: Envelope,
+        update: Update,
+        remote: bool,
+    ) -> Result<ResultMsg, ControlError> {
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
             return ask(&self.controls, |tx| {
                 Control::Interrupt(envelope, update, tx)
@@ -327,7 +361,7 @@ impl ControlHandle {
         }
         let queued_at = Instant::now();
         ask(&self.requests, |tx| {
-            Request::Submit(queued_at, envelope, update, tx)
+            Request::Submit(queued_at, envelope, update, tx, remote)
         })
         .await
     }

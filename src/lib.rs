@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod mcp;
 pub mod models;
 pub mod overlay;
+pub mod relay;
 #[cfg(target_os = "linux")]
 pub mod session;
 #[rustfmt::skip]

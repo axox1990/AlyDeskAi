@@ -93,6 +93,8 @@ enum Completion {
     Rechecked(Destination, Result<Gate, ControlError>),
     Submitted(Destination, Result<ResultMsg, ControlError>),
     Observed(Reply<Observation>, Result<Observation, ControlError>),
+    /// Relay-origin capture finished; frame is held pending confirmation.
+    ObserveHeld(Result<Observation, ControlError>),
     Annotated(
         Destination,
         Result<Vec<OverlayShape>, ControlError>,
@@ -216,11 +218,15 @@ impl Owner {
             tokio::select! {
                 biased;
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
-                    self.pause_with_error(if has_pending {
-                        "Confirmation expired. The action was cancelled.".into()
+                    if self.pending.as_ref().is_some_and(|pending| pending.remote) {
+                        self.expire_remote_review().await;
                     } else {
-                        ModelError::DeadlineExceeded.to_string()
-                    }).await;
+                        self.pause_with_error(if has_pending {
+                            "Confirmation expired. The action was cancelled.".into()
+                        } else {
+                            ModelError::DeadlineExceeded.to_string()
+                        }).await;
+                    }
                 }
                 Some(input) = inputs.next() => match input {
                     Ok(event) => self.input(event).await,
@@ -276,13 +282,18 @@ impl Owner {
                     self.dialogue.as_mut().unwrap().flush_input();
                 }
                 request = requests.recv(), if can_request => match request {
-                    Some(Request::Submit(queued_at, envelope, update, reply)) => {
+                    Some(Request::Submit(queued_at, envelope, update, reply, remote)) => {
                         let reply = Destination { queued: queued_at.elapsed(), ..reply.into() };
-                        self.submit(envelope, update, reply).await;
+                        self.submit(envelope, update, reply, remote).await;
                     }
-                    Some(Request::Observe(request, reply)) => {
+                    Some(Request::Observe(request, reply, remote)) => {
                         if blocked(self.status.state) {
                             let _ = reply.send(Err(ControlError::Blocked(self.status.state)));
+                            continue;
+                        }
+                        if remote {
+                            // Capture locally, hold the frame, ask owner.
+                            self.propose_observe(request, reply);
                             continue;
                         }
                         let mut work = self.work();
@@ -321,7 +332,7 @@ impl Owner {
                 let _ = reply.send(self.resume().await);
             }
             Control::Interrupt(envelope, update, reply) => {
-                self.submit(envelope, update, reply.into()).await;
+                self.submit(envelope, update, reply.into(), false).await;
             }
             Control::Command(text, reply) => self.command(text, Some(reply)).await,
         }
@@ -459,7 +470,9 @@ impl Owner {
         self.status.scene_revision += 1;
         self.status.state = state;
         self.status.review_id = None;
-        self.pending = None;
+        if let Some(mut pending) = self.pending.take() {
+            pending.fail_observe(ControlError::Blocked(state));
+        }
         self.status.observation_id = None;
         self.last = None;
         self.shapes.clear();
@@ -502,6 +515,9 @@ impl Owner {
                 }
                 Completion::Observed(reply, _) => {
                     let _ = reply.send(Err(interrupted));
+                }
+                Completion::ObserveHeld(_) => {
+                    // Held frame discarded; caller notified via pending.
                 }
             }
         }
@@ -616,6 +632,9 @@ impl Owner {
             }
             Completion::Observed(reply, result) => {
                 let _ = reply.send(result);
+            }
+            Completion::ObserveHeld(result) => {
+                self.observe_held(result).await;
             }
             Completion::Annotated(reply, result, receipt) => {
                 let result = result.map(|shapes| {
@@ -762,7 +781,13 @@ impl Owner {
         }
     }
 
-    async fn submit(&mut self, envelope: Envelope, update: Update, reply: Destination) {
+    async fn submit(
+        &mut self,
+        envelope: Envelope,
+        update: Update,
+        reply: Destination,
+        remote: bool,
+    ) {
         if let Some(rejected) = self.reject(&envelope, &update) {
             self.respond(reply, rejected);
             return;
@@ -794,12 +819,37 @@ impl Owner {
             self.respond(reply, result);
             return;
         }
+        let review_timeout = if remote {
+            self.config
+                .review_timeout
+                .max(review::REMOTE_REVIEW_TIMEOUT)
+        } else {
+            self.config.review_timeout
+        };
         let mut gate = gate::classify_in(
             &update,
             self.status.next_seq - 1,
-            self.config.review_timeout,
+            review_timeout,
             self.gate_context(),
         );
+        // Relay origin: EVERY action/overlay change is confirmed by the
+        // owner, not only gate-classified destructive ones. A compromised
+        // relay or a prompt-injected remote model must not be able to
+        // observe, type, scroll, click labelled controls or annotate
+        // silently just because each step looks benign in isolation.
+        // (Stop/Cancelled returned above and are never held.)
+        if remote
+            && gate == Gate::Allow
+            && matches!(
+                update,
+                Update::Ready(_) | Update::SemanticAction { .. } | Update::SceneDelta { .. }
+            )
+        {
+            gate = Gate::Review {
+                review_id: self.status.next_seq - 1,
+                deadline: Instant::now() + review_timeout,
+            };
+        }
         if matches!(gate, Gate::Review { .. }) {
             // A remembered approval covers only the exact safe launch/origin
             // the owner already confirmed (see gate::remember_key); blocked
@@ -810,10 +860,14 @@ impl Owner {
             // a destructive path (`/delete`, `/pay`), a query or a
             // non-public origin is still reviewed.
             let safe_key = gate::remember_key(&update);
-            let remembered = safe_key
-                .as_ref()
-                .is_some_and(|key| self.approved.contains(key));
-            let own_instant_url = self.instant_turn
+            // Remembered approvals and the owner's own instant command
+            // never downgrade a relay-origin review.
+            let remembered = !remote
+                && safe_key
+                    .as_ref()
+                    .is_some_and(|key| self.approved.contains(key));
+            let own_instant_url = !remote
+                && self.instant_turn
                 && safe_key.is_some()
                 && matches!(
                     &update,
@@ -844,7 +898,7 @@ impl Owner {
             review_id,
         } = gate
         {
-            self.propose(update, reply, review_id, deadline);
+            self.propose(update, reply, review_id, deadline, remote);
             return;
         }
         self.note_typed(&update);
