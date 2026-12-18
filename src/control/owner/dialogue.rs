@@ -60,6 +60,10 @@ pub(super) struct Dialogue {
     /// A tool result could not be queued within the feedback cap; the
     /// turn is failed at the next idle check rather than growing memory.
     feedback_overflow: bool,
+    /// Last brain event (or dialogue open): drives the owner's
+    /// still-waiting watchdog note.
+    pub last_event_at: Instant,
+    pub watchdog_warned: bool,
     pub deadline: Instant,
     pub input: mpsc::Sender<BrainInput>,
     _cancel: tokio_util::sync::DropGuard,
@@ -213,6 +217,14 @@ impl Dialogue {
         }
     }
 
+    /// When the still-waiting watchdog should fire, if it should: the
+    /// dialogue is open, the turn has not finished, and no brain event
+    /// has arrived for 15s. One warning per waiting stretch.
+    pub fn watchdog_deadline(&self) -> Option<Instant> {
+        (!self.finishing && !self.watchdog_warned)
+            .then(|| self.last_event_at + Duration::from_secs(15))
+    }
+
     pub fn backlogged(&self) -> Option<mpsc::Sender<BrainInput>> {
         (!self.pending_feedback.is_empty() || !self.pending_audio.is_empty())
             .then(|| self.input.clone())
@@ -296,6 +308,11 @@ impl Owner {
     }
 
     async fn command_from(&mut self, text: String, reply: Option<Reply<()>>, owner_typed: bool) {
+        // Event only, never the command text itself.
+        crate::diag::log(&format!(
+            "owner_command_received typed={owner_typed} state={:?}",
+            self.status.state
+        ));
         let instant = self
             .desktop
             .capabilities()
@@ -329,10 +346,16 @@ impl Owner {
         if self.speech.is_none() {
             self.listen();
         }
+        let ack = if owner_typed {
+            "⏳ وصلني الأمر، بشتغل عليه…"
+        } else {
+            "🎙 سمعتك، بشتغل…"
+        };
         let Some(update) = instant else {
-            self.prepare_brain(BrainInput::Text(text), reply);
+            self.prepare_brain(BrainInput::Text(text), reply, ack);
             return;
         };
+        let _ = self.events.send(SessionEvent::Note(ack.to_string()));
         self.hud_command = Some(Arc::from(text));
         self.submit_instant(update, reply, owner_typed).await;
     }
@@ -364,7 +387,11 @@ impl Owner {
         .await;
     }
 
-    pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>) {
+    pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>, ack: &str) {
+        // Immediate visible ack: the Thinking cue goes to the overlay,
+        // which is a no-op in GUI mode, so without this an accepted
+        // command showed zero reaction until the model replied.
+        let _ = self.events.send(SessionEvent::Note(ack.to_string()));
         self.hud_command = match &input {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
             _ => None,
@@ -427,6 +454,8 @@ impl Owner {
             opening_generation: self.status.generation_id,
             bound_generation: self.status.generation_id,
             feedback_overflow: false,
+            last_event_at: Instant::now(),
+            watchdog_warned: false,
             _cancel: cancel,
             deadline,
         });
@@ -465,6 +494,8 @@ impl Owner {
                 // Deliberately keeping this duplex stream for the new
                 // utterance: bind its updates to exactly this generation.
                 brain.bound_generation = self.status.generation_id;
+                brain.last_event_at = Instant::now();
+                brain.watchdog_warned = false;
                 self.dialogue = Some(brain);
                 self.speech = microphone;
                 if let Err(error) = self.present().await {
@@ -533,6 +564,7 @@ impl Owner {
     }
 
     async fn brain_error(&mut self, error: impl std::fmt::Display) {
+        crate::diag::log(&format!("owner_brain_error error={error}"));
         if let Some(pending) = &mut self.pending {
             pending.withdraw(None);
             self.dialogue = None;
@@ -544,6 +576,10 @@ impl Owner {
     }
 
     pub(super) async fn brain_event(&mut self, step: Result<BrainStep, String>) {
+        if let Some(brain) = &mut self.dialogue {
+            brain.last_event_at = Instant::now();
+            brain.watchdog_warned = false;
+        }
         let event = match step {
             Ok(BrainStep::Event(event)) => event,
             Ok(BrainStep::Reject(envelope)) => {
@@ -812,6 +848,10 @@ impl Owner {
                 if let Some(brain) = &mut self.dialogue
                     && !brain.eof
                 {
+                    // The owner is still speaking; the waiting stretch
+                    // starts when the audio stops, not during it.
+                    brain.last_event_at = Instant::now();
+                    brain.watchdog_warned = false;
                     brain.send_audio(pcm);
                     return;
                 }
@@ -867,7 +907,7 @@ impl Owner {
             _ => return,
         };
         self.status.state = Running;
-        self.prepare_brain(prompt, None);
+        self.prepare_brain(prompt, None, "🎙 سمعتك، بشتغل…");
     }
 }
 
@@ -1328,6 +1368,8 @@ mod dialogue_tests {
             opening_generation: opening,
             bound_generation: bound,
             feedback_overflow: false,
+            last_event_at: Instant::now(),
+            watchdog_warned: false,
             deadline: Instant::now(),
             input,
             _cancel: CancellationToken::new().drop_guard(),

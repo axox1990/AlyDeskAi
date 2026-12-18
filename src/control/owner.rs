@@ -206,6 +206,7 @@ impl Owner {
             let draining_audio = self.finish_if_idle().await;
             if state != self.status.state {
                 state = self.status.state;
+                crate::diag::log(&format!("owner_state={state:?}"));
                 let _ = self.events.send(SessionEvent::State(state));
             }
             let deadline = self
@@ -214,6 +215,7 @@ impl Owner {
                 .map(|review| review.prompt.deadline)
                 .or_else(|| self.dialogue.as_ref().map(|brain| brain.deadline));
             let backlogged = self.dialogue.as_ref().and_then(Dialogue::backlogged);
+            let watchdog = self.dialogue.as_ref().and_then(Dialogue::watchdog_deadline);
             let has_pending = self.pending.is_some();
             let can_request = self.job.is_none();
             let has_work = self.dialogue.is_some()
@@ -231,6 +233,22 @@ impl Owner {
                         } else {
                             ModelError::DeadlineExceeded.to_string()
                         }).await;
+                    }
+                }
+                _ = async { tokio::time::sleep_until(watchdog.unwrap()).await }, if watchdog.is_some() => {
+                    if self.job.is_some() || self.pending.is_some() {
+                        // A desktop action/confirmation is in flight; brain
+                        // silence is expected. Re-arm from now.
+                        if let Some(brain) = &mut self.dialogue {
+                            brain.last_event_at = Instant::now();
+                        }
+                    } else if let Some(brain) = &mut self.dialogue {
+                        brain.watchdog_warned = true;
+                        crate::diag::log("owner_watchdog_no_brain_event_15s");
+                        let _ = self.events.send(SessionEvent::Note(
+                            "⏳ لسه مستني رد النموذج… لو طولت أوي دوس إيقاف وجرّب تاني."
+                                .to_string(),
+                        ));
                     }
                 }
                 Some(input) = inputs.next() => match input {
@@ -496,6 +514,9 @@ impl Owner {
     }
 
     fn report_error(&self, error: impl std::fmt::Display) {
+        // Raw wording goes to the diagnostics log and the event; the
+        // panel/console render it in plain Arabic (diag::arabic_error).
+        crate::diag::log(&format!("owner_error raw={error}"));
         let _ = self.events.send(SessionEvent::Error(error.to_string()));
     }
 

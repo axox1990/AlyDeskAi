@@ -170,15 +170,23 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
 
     // Unbounded std channel + wake message: sending never blocks, and a
     // failed PostMessage just means the window is already gone (the action
-    // channel closing ends this loop).
-    let send_update = |update: GuiUpdate| {
-        let _ = updates_tx.send(update);
-        unsafe {
-            PostMessageW(hwnd as HWND, WM_APP_UPDATE, 0, 0);
-        }
-    };
+    // channel closing ends this loop). Arc so spawned action tasks can
+    // report back without blocking event forwarding.
+    let send_update: std::sync::Arc<dyn Fn(GuiUpdate) + Send + Sync> =
+        std::sync::Arc::new(move |update: GuiUpdate| {
+            let _ = updates_tx.send(update);
+            unsafe {
+                PostMessageW(hwnd as HWND, WM_APP_UPDATE, 0, 0);
+            }
+        });
     send_update(GuiUpdate::State(state));
 
+    // Actions run in spawned tasks, serialized through one gate so their
+    // order is preserved, while this loop keeps forwarding session events
+    // (ack notes, replies, errors) even if an action await hangs. Awaiting
+    // submit/confirm inline here used to freeze the panel with zero
+    // reaction for the whole command.
+    let action_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let mut events_open = true;
     loop {
         tokio::select! {
@@ -190,48 +198,20 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                         ));
                     }
                     Some(GuiAction::Quit) => return Ok(()),
-                    Some(GuiAction::Submit(text)) => {
-                        submit(&control, state, text, &send_update).await;
-                    }
-                    Some(GuiAction::Stop) => {
-                        if let Err(e) = control.pause().await {
-                            send_update(GuiUpdate::ErrorNote(format!("الإيقاف فشل: {e}")));
+                    Some(action) => {
+                        if matches!(action, GuiAction::Submit(_)) {
+                            // Event only, never the command text.
+                            crate::diag::log("gui_submit_received");
                         }
-                    }
-                    Some(GuiAction::Resume) => {
-                        if let Err(e) = control.resume().await {
-                            send_update(GuiUpdate::ErrorNote(format!("الاستئناف فشل: {e}")));
-                        }
-                    }
-                    Some(GuiAction::MicToggle) => {
-                        let action = mic_action(state, voice_available);
-                        match action {
-                            MicAction::Pause => send_update(GuiUpdate::Note(
-                                "🎙 وقفت السمع. دوس 🎙 تاني عشان أشغّله.".into(),
-                            )),
-                            MicAction::Resume => send_update(GuiUpdate::Note(
-                                "🎙 بشغّل الميكروفون… اتكلم وهتشوف مستوى صوتك على الزرار.".into(),
-                            )),
-                            MicAction::None => {}
-                        }
-                        let result = match action {
-                            MicAction::Pause => Some(control.set_mic(false).await),
-                            MicAction::Resume => Some(control.set_mic(true).await),
-                            MicAction::None => None,
-                        };
-                        if let Some(Err(e)) = result {
-                            send_update(GuiUpdate::ErrorNote(format!("الصوت: {e}")));
-                        }
-                    }
-                    Some(GuiAction::Confirm(review_id)) => {
-                        if let Err(e) = control.confirm_review(review_id).await {
-                            send_update(GuiUpdate::ErrorNote(format!("التأكيد فشل: {e}")));
-                        }
-                    }
-                    Some(GuiAction::Cancel(review_id)) => {
-                        if let Err(e) = control.cancel_review(review_id).await {
-                            send_update(GuiUpdate::ErrorNote(format!("الإلغاء فشل: {e}")));
-                        }
+                        let control = control.clone();
+                        let send_update = send_update.clone();
+                        let action_gate = action_gate.clone();
+                        let state = state;
+                        tokio::spawn(async move {
+                            let _guard = action_gate.lock().await;
+                            run_action(&control, state, voice_available, action, &*send_update)
+                                .await;
+                        });
                     }
                 }
             }
@@ -247,8 +227,11 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                     Ok(SessionEvent::UserText(delta)) => {
                         send_update(GuiUpdate::UserDelta(delta));
                     }
+                    Ok(SessionEvent::Note(note)) => {
+                        send_update(GuiUpdate::Note(note));
+                    }
                     Ok(SessionEvent::Error(error)) => {
-                        send_update(GuiUpdate::ErrorNote(error));
+                        send_update(GuiUpdate::ErrorNote(crate::diag::arabic_error(&error)));
                     }
                     Ok(SessionEvent::Review { review_id, summary }) => {
                         state = SessionState::Reviewing;
@@ -280,6 +263,61 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
     }
 }
 
+/// One GUI action against the control handle. Runs in a spawned task (see
+/// the gate in `run`), never inline in the event-forwarding loop.
+async fn run_action(
+    control: &ControlHandle,
+    state: SessionState,
+    voice_available: bool,
+    action: GuiAction,
+    send_update: &(dyn Fn(GuiUpdate) + Send + Sync),
+) {
+    match action {
+        GuiAction::Submit(text) => submit(control, state, text, send_update).await,
+        GuiAction::Stop => {
+            if let Err(e) = control.pause().await {
+                send_update(GuiUpdate::ErrorNote(format!("الإيقاف فشل: {e}")));
+            }
+        }
+        GuiAction::Resume => {
+            if let Err(e) = control.resume().await {
+                send_update(GuiUpdate::ErrorNote(format!("الاستئناف فشل: {e}")));
+            }
+        }
+        GuiAction::MicToggle => {
+            let action = mic_action(state, voice_available);
+            match action {
+                MicAction::Pause => send_update(GuiUpdate::Note(
+                    "🎙 وقفت السمع. دوس 🎙 تاني عشان أشغّله.".into(),
+                )),
+                MicAction::Resume => send_update(GuiUpdate::Note(
+                    "🎙 بشغّل الميكروفون… اتكلم وهتشوف مستوى صوتك على الزرار.".into(),
+                )),
+                MicAction::None => {}
+            }
+            let result = match action {
+                MicAction::Pause => Some(control.set_mic(false).await),
+                MicAction::Resume => Some(control.set_mic(true).await),
+                MicAction::None => None,
+            };
+            if let Some(Err(e)) = result {
+                send_update(GuiUpdate::ErrorNote(format!("الصوت: {e}")));
+            }
+        }
+        GuiAction::Confirm(review_id) => {
+            if let Err(e) = control.confirm_review(review_id).await {
+                send_update(GuiUpdate::ErrorNote(format!("التأكيد فشل: {e}")));
+            }
+        }
+        GuiAction::Cancel(review_id) => {
+            if let Err(e) = control.cancel_review(review_id).await {
+                send_update(GuiUpdate::ErrorNote(format!("الإلغاء فشل: {e}")));
+            }
+        }
+        GuiAction::Quit => {}
+    }
+}
+
 /// Typed submit, decided against the async side's authoritative state
 /// (the GUI already appended the user line for the common case; a race
 /// that lands in Reviewing/Terminated is explained with a note instead).
@@ -287,7 +325,7 @@ async fn submit(
     control: &ControlHandle,
     state: SessionState,
     text: String,
-    send_update: &impl Fn(GuiUpdate),
+    send_update: &(dyn Fn(GuiUpdate) + Send + Sync),
 ) {
     match submit_action(state, &text) {
         SubmitAction::Empty => {}

@@ -74,8 +74,12 @@ pub(crate) fn build_with_motor_and_policy(
 }
 
 /// Tries providers in order. A provider that fails *before emitting any
-/// event* (quota exhausted, auth/transport error at connect) is replaced
-/// by the next one and the buffered inputs are replayed to it. A failure
+/// real output* (quota exhausted, auth/transport error at connect) is
+/// replaced by the next one and the buffered inputs are replayed to it.
+/// Only `TextDelta`/`Audio`/`Update` count as output: a transcript of the
+/// user's own words, `Finished` or `Interrupted` proves nothing was done,
+/// so a clean EOF after only those is a failure, not a success — treating
+/// it as success was the silent no-reaction field failure. A failure
 /// after text/actions already streamed is surfaced as-is: replaying could
 /// repeat desktop actions, so it never happens.
 pub(crate) struct FallbackBrain {
@@ -165,7 +169,14 @@ impl Brain for FallbackBrain {
                 while let Some(event) = events.next().await {
                     match event {
                         Ok(event) => {
-                            emitted = true;
+                            if matches!(
+                                event,
+                                BrainEvent::TextDelta(_)
+                                    | BrainEvent::Audio(_)
+                                    | BrainEvent::Update { .. }
+                            ) {
+                                emitted = true;
+                            }
                             if events_tx.send(Ok(event)).await.is_err() {
                                 return;
                             }
@@ -176,6 +187,21 @@ impl Brain for FallbackBrain {
                         }
                     }
                 }
+                // A clean EOF with no real output is a failure, not a
+                // success: fall back if possible, else surface the error
+                // instead of ending the turn in silence.
+                let failure = match failure {
+                    Some(error) => Some(error),
+                    None if emitted => None,
+                    None => {
+                        crate::diag::log(&format!(
+                            "fallback_clean_eof provider={label} emitted=false"
+                        ));
+                        Some(ModelError::Unavailable(format!(
+                            "{label} ended without responding (empty response, no text, audio or action)"
+                        )))
+                    }
+                };
                 match failure {
                     None => return,
                     Some(error) => {
@@ -183,10 +209,16 @@ impl Brain for FallbackBrain {
                             && index + 1 < providers.len()
                             && replayable.load(std::sync::atomic::Ordering::Relaxed);
                         if !can_fallback {
+                            crate::diag::log(&format!(
+                                "fallback_failure provider={label} emitted={emitted} error={error}"
+                            ));
                             let _ = events_tx.send(Err(error)).await;
                             return;
                         }
                         let next = &providers[index + 1].0;
+                        crate::diag::log(&format!(
+                            "fallback_switch from={label} to={next} error={error}"
+                        ));
                         tracing::warn!(
                             provider = %label,
                             next = %next,
@@ -250,6 +282,23 @@ mod fallback_tests {
             ))
         }
     }
+    /// Clean EOF with zero real output: the silent field failure.
+    struct Silent;
+    impl Brain for Silent {
+        fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
+            Box::pin(futures::stream::iter(vec![Ok(BrainEvent::Finished)]))
+        }
+    }
+    /// Only the user's own transcript, then failure.
+    struct UserTextThenFail;
+    impl Brain for UserTextThenFail {
+        fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
+            Box::pin(futures::stream::iter(vec![
+                Ok(BrainEvent::UserText("افتح الإكسل".into())),
+                Err(ModelError::Transport("dropped".into())),
+            ]))
+        }
+    }
     struct EmitThenFail;
     impl Brain for EmitThenFail {
         fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
@@ -287,6 +336,57 @@ mod fallback_tests {
         assert!(text.contains("بدّلت لـNVIDIA"), "{text}");
         assert!(text.contains("echo:اعمل ورك بوك"), "{text}");
         assert!(events.iter().all(|e| e.is_ok()));
+    }
+
+    #[tokio::test]
+    async fn clean_eof_with_no_output_falls_back_instead_of_succeeding_silently() {
+        let brain = FallbackBrain::new(vec![
+            ("Gemini".into(), Arc::new(Silent) as Arc<dyn Brain>),
+            ("NVIDIA".into(), Arc::new(Echo) as Arc<dyn Brain>),
+        ]);
+        let input = futures::stream::iter(vec![BrainInput::Text("اعمل ورك بوك".into())]).boxed();
+        let events: Vec<_> = brain.open(ctx(), input).collect().await;
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(BrainEvent::TextDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("بدّلت لـNVIDIA"), "{text}");
+        assert!(text.contains("echo:اعمل ورك بوك"), "{text}");
+        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn clean_eof_with_no_fallback_surfaces_an_error() {
+        let brain = FallbackBrain::new(vec![("Gemini".into(), Arc::new(Silent) as Arc<dyn Brain>)]);
+        let input = futures::stream::iter(vec![BrainInput::Text("x".into())]).boxed();
+        let events: Vec<_> = brain.open(ctx(), input).collect().await;
+        assert!(
+            matches!(events.last(), Some(Err(ModelError::Unavailable(_)))),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_text_only_then_failure_still_falls_back() {
+        let brain = FallbackBrain::new(vec![
+            (
+                "Gemini".into(),
+                Arc::new(UserTextThenFail) as Arc<dyn Brain>,
+            ),
+            ("NVIDIA".into(), Arc::new(Echo) as Arc<dyn Brain>),
+        ]);
+        let input = futures::stream::iter(vec![BrainInput::Text("افتح الإكسل".into())]).boxed();
+        let events: Vec<_> = brain.open(ctx(), input).collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(BrainEvent::TextDelta(t)) if t.contains("echo:"))),
+            "{events:?}"
+        );
+        assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
     }
 
     #[tokio::test]

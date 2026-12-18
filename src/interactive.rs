@@ -2,6 +2,7 @@ use std::io::{self, BufRead, Write};
 
 use musadesk::{
     control::{ControlError, ControlHandle, SessionEvent, SessionState},
+    diag,
     ui_copy::*,
 };
 use tokio::sync::mpsc;
@@ -81,8 +82,11 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                     writing = true;
                 }
                 SessionEvent::Error(reason) => {
-                    eprintln!("{reason}");
+                    eprintln!("{}", diag::arabic_error(&reason));
                     failed = true;
+                }
+                SessionEvent::Note(note) => {
+                    eprintln!("{note}");
                 }
                 SessionEvent::Review { summary, .. } => {
                     eprintln!("Confirm action? {summary}");

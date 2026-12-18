@@ -169,6 +169,10 @@ pub enum SessionEvent {
     State(SessionState),
     Text(String),
     Error(String),
+    /// A standalone status note from MusaDesk itself (command received,
+    /// still waiting on the model): immediate visible feedback so an
+    /// accepted command never looks like zero reaction.
+    Note(String),
     /// A gate confirmation is pending. Only the matching local
     /// confirm/cancel (HUD pill or floating GUI) can resolve it; the
     /// summary is the exact action the owner is being asked about.

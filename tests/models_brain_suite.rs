@@ -877,14 +877,21 @@ async fn assert_live_upgrade_recovers(
             receive(&mut ws).await,
             json!({"realtimeInput":{"text":"go"}})
         );
-        send(&mut ws, json!({"serverContent":{"turnComplete":true}})).await;
+        send(
+            &mut ws,
+            json!({"serverContent":{"outputTranscription":{"text":"ok"},"turnComplete":true}}),
+        )
+        .await;
         assert!(matches!(
             ws.next().await.unwrap().unwrap(),
             Message::Close(_)
         ));
     };
     let (events, ()) = tokio::join!(run(&*live, vec![BrainInput::Text("go".into())]), server);
-    assert_eq!(events, [BrainEvent::Finished]);
+    assert_eq!(
+        events,
+        [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]
+    );
     assert_no_live_connection(listener).await;
 }
 
@@ -957,7 +964,8 @@ async fn gemini_live_does_not_retry_a_disconnect_after_setup_complete() {
     drop(ws);
     assert_live_transport_error(
         client.await.unwrap().unwrap_err(),
-        "WebSocket connection failed",
+        "WebSocket connection failed: WebSocket protocol error: \
+         Connection reset without closing handshake",
     );
     assert_no_live_connection(&listener).await;
 }
@@ -1502,7 +1510,7 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
 }
 
 #[tokio::test]
-async fn websocket_provider_close_code_is_reported_without_private_reason() {
+async fn websocket_provider_close_code_is_reported_with_sanitized_reason() {
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
     let listener = bind().await;
     let live = brain::build(&live_profile(&listener), Some("live-test")).unwrap();
@@ -1510,15 +1518,18 @@ async fn websocket_provider_close_code_is_reported_without_private_reason() {
         let mut ws = live_server(&listener, true).await;
         ws.close(Some(CloseFrame {
             code: CloseCode::Policy,
-            reason: "private-error-detail".into(),
+            // The reason is where Gemini reports setup rejection, so it is
+            // surfaced sanitized: key-like tokens never survive.
+            reason: "setup rejected AIzaSyA1234567890abcdefghijklmnopqrstuv".into(),
         }))
         .await
         .unwrap();
     });
     let mut output = live.open(context(), stream::pending().boxed());
     let error = output.try_next().await.unwrap_err();
-    assert!(error.to_string().contains("1008"));
-    assert!(!format!("{error:?}").contains("private-error-detail"));
+    assert!(error.to_string().contains("1008"), "{error}");
+    assert!(error.to_string().contains("setup rejected"), "{error}");
+    assert!(!format!("{error:?}").contains("AIzaSy"), "{error:?}");
     server.await.unwrap();
 }
 

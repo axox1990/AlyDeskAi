@@ -121,6 +121,10 @@ pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>
             text.push_str(&format!("🎙 الصوت مش متاح دلوقتي: {note}\n"));
         }
     }
+    text.push_str(&format!(
+        "لو حصلت مشكلة أو مردتش، ملف التشخيص هنا: {} — ابعتهولي وأنا أعرف السبب منه.\n",
+        crate::diag::log_path_display()
+    ));
     text.push_str(
         "⏹ إيقاف بيوقفني فورًا ويسيبك إنت المتحكم، و▶ استئناف بيرجعني أكمل.\n\
          أي خطوة حساسة هتظهر هنا وتستنى تأكيدك قبل ما تتنفذ.\n\
@@ -429,6 +433,7 @@ mod tests {
         assert!(with_voice.contains("تأكيدك"));
         assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار (Gemini)"));
         assert!(with_voice.contains("الترمينال والبنوك ومدير كلمات السر"));
+        assert!(with_voice.contains("musadesk.log"), "{with_voice}");
 
         let without_voice = welcome_text(Some("مفتاح GEMINI_API_KEY مش موجود"), None);
         assert!(without_voice.contains("الصوت مش متاح دلوقتي: مفتاح GEMINI_API_KEY مش موجود"));

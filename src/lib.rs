@@ -2,6 +2,7 @@ pub mod audio;
 pub mod bench;
 pub mod control;
 pub mod desktop;
+pub mod diag;
 pub mod gui;
 pub mod mcp;
 pub mod models;

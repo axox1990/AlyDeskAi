@@ -693,6 +693,11 @@ async fn live_replacement_turn_gets_a_fresh_deadline_for_the_same_mic_and_socket
         json!({"serverContent":{"outputTranscription":{"text":"next"}}}),
     )
     .await;
+    // The 15s no-brain-event watchdog fired during the time advance.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap(),
+        SessionEvent::Note(s) if s.contains("لسه مستني رد النموذج")
+    ));
     assert!(matches!(
         timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap(),
         SessionEvent::Text(s) if s == "next"

@@ -23,6 +23,9 @@ use url::Url;
 
 use crate::models::{Ctx, ModelError, Output};
 
+/// Budget for DNS + TCP + TLS + WebSocket handshake combined.
+pub(in crate::models) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub struct Events<T>(mpsc::Sender<Result<T, ModelError>>);
 
 impl<T> Events<T> {
@@ -225,26 +228,54 @@ impl Transport {
         let url = self.url(path);
         let mut retry = retry_once;
         loop {
-            let mut request = url
-                .as_str()
-                .into_client_request()
-                .map_err(|_| ModelError::Config("Invalid WebSocket endpoint".into()))?;
-            request.headers_mut().extend(self.headers.clone());
-            let (preferred, other) = resolve_tcp(&self.base).await.map_err(|_| {
-                ModelError::Transport("DNS lookup failed for WebSocket endpoint".into())
-            })?;
-            let socket = connect_addresses(&preferred, &other)
-                .await
-                .map_err(|_| ModelError::Transport("Cannot reach WebSocket endpoint".into()))?;
-            let _ = socket.set_nodelay(true);
-            let error = match client_async_tls(request, socket).await {
-                Ok((socket, _)) => return Ok(socket),
-                Err(error) => error,
+            // DNS + TCP + TLS + handshake share one budget: a connect that
+            // hangs silently is indistinguishable from a dead session, so
+            // it must fail loudly instead of waiting for the owner deadline.
+            let attempt = async {
+                let mut request = url.as_str().into_client_request().map_err(|_| {
+                    (
+                        ModelError::Config("Invalid WebSocket endpoint".into()),
+                        false,
+                    )
+                })?;
+                request.headers_mut().extend(self.headers.clone());
+                let (preferred, other) = resolve_tcp(&self.base).await.map_err(|_| {
+                    (
+                        ModelError::Transport("DNS lookup failed for WebSocket endpoint".into()),
+                        false,
+                    )
+                })?;
+                let socket = connect_addresses(&preferred, &other).await.map_err(|_| {
+                    (
+                        ModelError::Transport("Cannot reach WebSocket endpoint".into()),
+                        false,
+                    )
+                })?;
+                let _ = socket.set_nodelay(true);
+                match client_async_tls(request, socket).await {
+                    Ok((socket, _)) => Ok(socket),
+                    Err(error) => {
+                        let (message, retryable) = handshake_error(error);
+                        Err((ModelError::Transport(message), retryable))
+                    }
+                }
             };
-            let (message, retryable) = handshake_error(error);
-            if !retry || !retryable {
-                return Err(ModelError::Transport(message));
-            }
+            let error = match tokio::time::timeout(CONNECT_TIMEOUT, attempt).await {
+                Ok(Ok(socket)) => return Ok(socket),
+                Ok(Err((error, retryable))) => {
+                    if !retry || !retryable {
+                        return Err(error);
+                    }
+                    error
+                }
+                Err(_elapsed) => {
+                    return Err(ModelError::Transport(format!(
+                        "WebSocket connect timed out after {}s",
+                        CONNECT_TIMEOUT.as_secs()
+                    )));
+                }
+            };
+            let _ = error;
             retry = false;
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
@@ -358,8 +389,27 @@ async fn http_error(response: reqwest::Response) -> ModelError {
     ModelError::Transport(status)
 }
 
-fn ws_error(_: WsError) -> ModelError {
-    ModelError::Transport("WebSocket connection failed".into())
+/// A provider close reason is diagnostic gold (Gemini puts the setup
+/// rejection there, with no error JSON), but it is still untrusted text:
+/// sanitize credentials out and truncate before it reaches an error
+/// message, the panel or the diagnostics log.
+pub(in crate::models) fn sanitize_close_reason(reason: &str) -> String {
+    crate::diag::sanitize(reason).chars().take(200).collect()
+}
+
+fn ws_error(error: WsError) -> ModelError {
+    // Include a sanitized, truncated detail: "connection failed" alone
+    // made the silent field failure undiagnosable. HTTP responses report
+    // only the status (headers/body may echo credentials).
+    let detail = match &error {
+        WsError::Http(response) => format!("HTTP {}", response.status().as_u16()),
+        WsError::Io(io_error) => format!("io {:?}", io_error.kind()),
+        WsError::ConnectionClosed => "connection closed".to_string(),
+        WsError::AlreadyClosed => "already closed".to_string(),
+        WsError::Url(_) => "invalid url".to_string(),
+        other => sanitize_close_reason(&other.to_string()),
+    };
+    ModelError::Transport(format!("WebSocket connection failed: {detail}"))
 }
 
 pub async fn send(socket: &mut Socket, value: Value) -> Result<(), ModelError> {
@@ -372,13 +422,24 @@ pub async fn send(socket: &mut Socket, value: Value) -> Result<(), ModelError> {
 pub async fn receive(socket: &mut Socket) -> Result<Option<Value>, ModelError> {
     while let Some(message) = socket.next().await {
         match message.map_err(ws_error)? {
-            Message::Close(Some(frame)) if frame.code != CloseCode::Normal => {
-                let code = u16::from(frame.code);
-                return Err(ModelError::Transport(format!(
-                    "WebSocket closed with code {code}"
-                )));
+            Message::Close(frame) => {
+                // The close reason is where Gemini reports setup rejection
+                // (1007/1008/1011, no error JSON): capture it sanitized
+                // instead of discarding the only explanation available.
+                let (code, reason) = match &frame {
+                    Some(frame) => (u16::from(frame.code), sanitize_close_reason(&frame.reason)),
+                    None => (1005, String::new()),
+                };
+                crate::diag::log(&format!("ws_close code={code} reason={reason}"));
+                if frame.is_some_and(|frame| frame.code != CloseCode::Normal) {
+                    return Err(ModelError::Transport(if reason.is_empty() {
+                        format!("WebSocket closed with code {code}")
+                    } else {
+                        format!("WebSocket closed with code {code}: {reason}")
+                    }));
+                }
+                return Ok(None);
             }
-            Message::Close(_) => return Ok(None),
             Message::Ping(_) => socket.flush().await.map_err(ws_error)?,
             msg if msg.is_text() || msg.is_binary() => {
                 let value: Value =
@@ -497,6 +558,17 @@ mod tests {
         assert!(is_loopback_host("127.0.0.2"));
         assert!(!is_loopback_host("127.0.0.1.evil.example"));
         assert!(!is_loopback_host("example.com"));
+    }
+
+    #[test]
+    fn close_reason_is_kept_but_sanitized_and_truncated() {
+        let reason = sanitize_close_reason(
+            "Invalid setup: field parametersJsonSchema rejected (key AIzaSyA1234567890abcdefghijklmnopqrstuv)",
+        );
+        assert!(reason.contains("parametersJsonSchema rejected"), "{reason}");
+        assert!(!reason.contains("AIzaSy"), "{reason}");
+        assert!(sanitize_close_reason(&"x ".repeat(400)).chars().count() <= 200);
+        assert_eq!(sanitize_close_reason(""), "");
     }
 
     #[test]

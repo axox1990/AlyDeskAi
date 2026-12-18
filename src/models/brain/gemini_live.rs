@@ -93,8 +93,95 @@ enum Destination {
 enum ServeEnd {
     Done,
     /// Server closed the socket (goAway/session limit) while the owner
-    /// still wants this dialogue: reconnect and resume.
-    Reconnect,
+    /// still wants this dialogue: reconnect and resume. `progress` marks
+    /// a socket that actually produced a reply/tool call, which resets
+    /// the reconnect budget; repeated closes without progress exhaust it
+    /// and surface as an error instead of silence.
+    Reconnect {
+        progress: bool,
+    },
+}
+
+/// Budget for the Gemini setup acknowledgement (`setupComplete`).
+const SETUP_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Clamp JSON-Schema numeric bounds recursively. The declarations carry
+/// `i32::MIN..=i32::MAX` / `u32::MAX` bounds; a strict schema compiler may
+/// reject those extremes even though the field itself is documented-valid,
+/// so the wire schema never sends anything beyond ±1,000,000. Local tool
+/// argument validation is unchanged.
+fn clamp_schema_bounds(value: &mut Value) {
+    const LIMIT: f64 = 1_000_000.0;
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                if matches!(
+                    key.as_str(),
+                    "minimum"
+                        | "maximum"
+                        | "exclusiveMinimum"
+                        | "exclusiveMaximum"
+                        | "minLength"
+                        | "maxLength"
+                        | "minItems"
+                        | "maxItems"
+                        | "minProperties"
+                        | "maxProperties"
+                ) && let Some(number) = field.as_f64()
+                    && number.abs() > LIMIT
+                {
+                    *field = json!(number.signum() * LIMIT);
+                } else {
+                    clamp_schema_bounds(field);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                clamp_schema_bounds(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a setup-phase failure could plausibly be the setup *shape*
+/// being rejected, making the compat retry worthwhile. Quota/auth/connect
+/// failures would fail identically with the minimal shape (same key,
+/// endpoint and model), so they surface immediately instead of doubling
+/// the wait and masking the real error.
+fn setup_retry_worthwhile(error: &ModelError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    // A provider 400 during setup can be the setup shape itself.
+    if message.contains("provider rejected") && message.contains("(400)") {
+        return true;
+    }
+    if [
+        "dns lookup",
+        "cannot reach",
+        "connect timed out",
+        "handshake rejected",
+        "handshake failed",
+        "provider rejected",
+        "invalid model configuration",
+        "invalid websocket endpoint",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+    {
+        return false;
+    }
+    [
+        "code 1007",
+        "code 1008",
+        "code 1011",
+        "setup",
+        "closed the connection during setup",
+        "websocket closed",
+        "websocket connection failed",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
 }
 
 impl Live {
@@ -146,11 +233,17 @@ impl Live {
     /// lets the model announce a plan and end its turn before acting.
     /// Session resumption + context compression keep the conversation
     /// alive across sockets and past the audio+video session limit.
-    fn setup_message(&self, brain: bool, handle: Option<&str>) -> Value {
+    ///
+    /// `compat` is the minimal known-good shape (the pre-BLOCKING setup):
+    /// `parameters`, no behavior, no resumption, no compression — used for
+    /// one self-heal retry when the full setup is rejected before
+    /// `setupComplete`, so a strict server-side schema compiler cannot
+    /// brick the session silently. Transcription, the system instruction
+    /// and the tools themselves stay in both shapes.
+    fn setup_message(&self, brain: bool, handle: Option<&str>, compat: bool) -> Value {
         let mut setup = json!({
             "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
             "inputAudioTranscription":{}, "outputAudioTranscription":{},
-            "contextWindowCompression":{"slidingWindow":{}},
             // Brain: act-don't-explain role + screen-content guard.
             // Speech-only: guard only, it has no tools to act with.
             "systemInstruction":{"parts":[{"text":match brain {
@@ -158,25 +251,37 @@ impl Live {
                 false => SCREEN_CONTENT_GUARD.to_owned(),
             }}]}
         });
+        if !compat {
+            setup["contextWindowCompression"] = json!({"slidingWindow":{}});
+        }
         if brain {
             let declarations: Vec<Value> = tools::declarations(self.motor)
                 .into_iter()
                 .map(|mut declaration| {
-                    if let Some(parameters) = declaration
-                        .as_object_mut()
-                        .and_then(|object| object.remove("parameters"))
-                    {
-                        declaration["parametersJsonSchema"] = parameters;
+                    if compat {
+                        if let Some(parameters) = declaration.get_mut("parameters") {
+                            clamp_schema_bounds(parameters);
+                        }
+                    } else {
+                        if let Some(mut parameters) = declaration
+                            .as_object_mut()
+                            .and_then(|object| object.remove("parameters"))
+                        {
+                            clamp_schema_bounds(&mut parameters);
+                            declaration["parametersJsonSchema"] = parameters;
+                        }
+                        declaration["behavior"] = json!("BLOCKING");
                     }
-                    declaration["behavior"] = json!("BLOCKING");
                     declaration
                 })
                 .collect();
             setup["tools"] = json!([{"functionDeclarations":declarations}]);
-            setup["sessionResumption"] = match handle {
-                Some(handle) => json!({"handle":handle}),
-                None => json!({}),
-            };
+            if !compat {
+                setup["sessionResumption"] = match handle {
+                    Some(handle) => json!({"handle":handle}),
+                    None => json!({}),
+                };
+            }
         }
         json!({"setup":setup})
     }
@@ -192,23 +297,81 @@ impl Live {
         loop {
             match self.serve(&ctx, &mut input, &destination, &mut open).await {
                 Ok(ServeEnd::Done) => return Ok(()),
-                Ok(ServeEnd::Reconnect) if reconnects < 3 => {
-                    reconnects += 1;
+                Ok(ServeEnd::Reconnect { progress }) => {
+                    // A socket that actually replied resets the budget;
+                    // repeated closes without progress are a failure the
+                    // owner must see, not a silent end of turn.
+                    if progress {
+                        reconnects = 0;
+                    } else {
+                        reconnects += 1;
+                    }
+                    if reconnects > 3 {
+                        crate::diag::log("live_reconnect_budget_exhausted");
+                        return Err(ModelError::Unavailable(
+                            "Gemini Live kept closing the session without responding \
+                             (reconnect budget exhausted)"
+                                .into(),
+                        ));
+                    }
                     tokio::time::sleep(Duration::from_millis(400)).await;
                 }
-                Ok(ServeEnd::Reconnect) => return Ok(()),
-                Err(error) => {
-                    // A stale resumption handle must not brick the brain:
-                    // drop it and retry once with the local transcript.
-                    let had_handle = self.memory.lock().unwrap().handle.take().is_some();
-                    if had_handle && open && reconnects < 3 {
-                        reconnects += 1;
-                        continue;
-                    }
-                    return Err(error);
-                }
+                // Setup failures already self-heal once with the compat
+                // shape inside serve(); anything reaching here is real.
+                Err(error) => return Err(error),
             }
         }
+    }
+
+    /// One connect + setup + setupComplete wait, with a bounded ack wait:
+    /// a setup that hangs must fail loudly within seconds, not at the
+    /// owner's 60s deadline with zero reaction in the panel.
+    async fn connect_setup(
+        &self,
+        brain: bool,
+        handle: Option<&str>,
+        compat: bool,
+    ) -> Result<Socket, ModelError> {
+        crate::diag::log(&format!(
+            "live_connect_attempt compat={compat} brain={brain} resumption_handle={}",
+            handle.is_some()
+        ));
+        let mut socket = self.transport.connect_with_retry("", true).await?;
+        let setup = self.setup_message(brain, handle, compat);
+        let tools = setup["setup"]["tools"][0]["functionDeclarations"]
+            .as_array()
+            .map_or(0, Vec::len);
+        crate::diag::log(&format!(
+            "live_setup_sent compat={compat} tools={tools} schema={} blocking={} \
+             session_resumption={} context_compression={}",
+            if compat {
+                "parameters"
+            } else {
+                "parametersJsonSchema"
+            },
+            !compat && brain,
+            setup["setup"].get("sessionResumption").is_some(),
+            setup["setup"].get("contextWindowCompression").is_some(),
+        ));
+        send(&mut socket, setup).await?;
+        let ack = tokio::time::timeout(SETUP_ACK_TIMEOUT, receive(&mut socket))
+            .await
+            .map_err(|_elapsed| {
+                ModelError::Transport(format!(
+                    "Gemini setup timed out after {}s (no setupComplete)",
+                    SETUP_ACK_TIMEOUT.as_secs()
+                ))
+            })??
+            .ok_or_else(|| {
+                ModelError::Transport(
+                    "Gemini closed the connection during setup (no setupComplete)".into(),
+                )
+            })?;
+        if ack.get("setupComplete").is_none() {
+            return Err(ModelError::Protocol("Expected Gemini setupComplete".into()));
+        }
+        crate::diag::log(&format!("live_setup_complete compat={compat}"));
+        Ok(socket)
     }
 
     async fn serve(
@@ -226,15 +389,52 @@ impl Live {
                 memory.history.iter().cloned().collect::<Vec<_>>(),
             )
         };
-        let mut socket = self.transport.connect_with_retry("", true).await?;
-        send(&mut socket, self.setup_message(brain, handle.as_deref())).await?;
-        let ack = receive(&mut socket).await?.ok_or_else(invalid_response)?;
-        if ack.get("setupComplete").is_none() {
-            return Err(ModelError::Protocol("Expected Gemini setupComplete".into()));
-        }
-        // No resumption handle: replay the local transcript so this socket
-        // still remembers the task from earlier turns.
-        if brain && handle.is_none() && !history.is_empty() {
+        // Setup self-heal: if the full setup fails before setupComplete
+        // (close/error/timeout — e.g. a strict schema compiler rejecting
+        // the new fields), retry once with the minimal known-good shape
+        // and tell Aly in the panel instead of failing silently.
+        let (mut socket, compat) = match self.connect_setup(brain, handle.as_deref(), false).await {
+            Ok(socket) => (socket, false),
+            Err(first) if !setup_retry_worthwhile(&first) => {
+                crate::diag::log(&format!(
+                    "live_setup_failed compat=false retry_worthwhile=false error={first}"
+                ));
+                return Err(first);
+            }
+            Err(first) => {
+                crate::diag::log(&format!("live_setup_failed compat=false error={first}"));
+                match self.connect_setup(brain, None, true).await {
+                    Ok(socket) => {
+                        crate::diag::log("live_setup_compat_succeeded");
+                        // The stored handle may be the stale part; drop it
+                        // so the next socket tries the full setup clean,
+                        // with the local transcript replayed below.
+                        self.memory.lock().unwrap().handle = None;
+                        if let Destination::Brain(events) = destination {
+                            events
+                                .emit(BrainEvent::TextDelta(
+                                    "⚠ إعدادات الاتصال المتقدمة اترفضت من النموذج، \
+                                     كمّلت بوضع التوافق وكملت نفس الطلب.\n"
+                                        .into(),
+                                ))
+                                .await?;
+                        }
+                        (socket, true)
+                    }
+                    Err(second) => {
+                        crate::diag::log(&format!("live_setup_failed compat=true error={second}"));
+                        return Err(ModelError::Transport(format!(
+                            "Gemini Live setup failed: {second} \
+                             (first setup attempt also failed: {first})"
+                        )));
+                    }
+                }
+            }
+        };
+        // No resumption handle (or compat mode, which has none): replay
+        // the local transcript so this socket still remembers the task
+        // from earlier turns.
+        if brain && (compat || handle.is_none()) && !history.is_empty() {
             let turns: Vec<Value> = history
                 .iter()
                 .map(|(is_model, text)| {
@@ -269,11 +469,7 @@ impl Live {
                         .handle_incoming(ctx, destination, &mut socket, incoming?)
                         .await?
                     else {
-                        return Ok(if *open && session.should_reconnect() {
-                            ServeEnd::Reconnect
-                        } else {
-                            ServeEnd::Done
-                        });
+                        return session.close_outcome(*open, brain);
                     };
                     if invalidated {
                         ready_frame = None;
@@ -348,11 +544,7 @@ impl Live {
                 incoming = receive(&mut socket) => {
                     match session.handle_incoming(ctx, destination, &mut socket, incoming?).await? {
                         None => {
-                            return Ok(if *open && session.should_reconnect() {
-                                ServeEnd::Reconnect
-                            } else {
-                                ServeEnd::Done
-                            })
+                            return session.close_outcome(*open, brain)
                         }
                         Some(true) => ready_frame = None,
                         Some(false) => {}
@@ -464,6 +656,15 @@ struct Session {
     tool_calls_turn: usize,
     nudges: usize,
     user_spoke: bool,
+    /// User/tool input was sent and a reply is owed. An empty
+    /// turnComplete or a normal close in this state is a failure, not a
+    /// silent success. Observation frames alone do not set it.
+    input_pending: bool,
+    /// This turn produced text, audio or a tool call.
+    turn_had_output: bool,
+    /// This socket produced at least one real reply/tool call (resets the
+    /// reconnect budget in `run`).
+    made_progress: bool,
     nudge_pending: bool,
     go_away: bool,
     blocked_notified: bool,
@@ -485,6 +686,32 @@ struct Session {
 impl Session {
     fn should_reconnect(&self) -> bool {
         self.go_away || self.memory.lock().unwrap().handle.is_some()
+    }
+
+    /// The socket closed (normal close frame or EOF). An announced
+    /// goAway / resumable session reconnects; a close while a reply is
+    /// still owed, with no way to resume, is an error the owner sees —
+    /// never a silent end of turn. Idle closes end cleanly.
+    fn close_outcome(&self, open: bool, brain: bool) -> Result<ServeEnd, ModelError> {
+        if open && self.should_reconnect() {
+            crate::diag::log(&format!(
+                "live_close_reconnect go_away={} progress={} input_pending={}",
+                self.go_away, self.made_progress, self.input_pending
+            ));
+            return Ok(ServeEnd::Reconnect {
+                progress: self.made_progress,
+            });
+        }
+        if brain && self.awaiting_turn && self.input_pending {
+            crate::diag::log("live_close_while_awaiting_response");
+            return Err(ModelError::Unavailable(
+                "Gemini Live closed the connection while awaiting a response \
+                 (no reply received)"
+                    .into(),
+            ));
+        }
+        crate::diag::log("live_close_done");
+        Ok(ServeEnd::Done)
     }
 
     fn admit_latest(&mut self) {
@@ -520,6 +747,7 @@ impl Session {
                 )
                 .await?;
                 self.awaiting_turn = true;
+                self.input_pending = true;
             }
         } else {
             self.blocked_notified = false;
@@ -624,6 +852,7 @@ impl Session {
             BrainInput::Observation { .. } => unreachable!("observations use the video encoder"),
             BrainInput::Text(text) => {
                 self.user_spoke = true;
+                self.input_pending = true;
                 self.memory.lock().unwrap().record(false, &text);
                 json!({"realtimeInput":{"text":text}})
             }
@@ -632,6 +861,9 @@ impl Session {
                     return Ok(());
                 }
                 self.user_spoke = true;
+                // Raw audio alone does not owe a reply (silence/noise
+                // turns end empty legitimately); recognized speech does,
+                // set when inputTranscription arrives in receive().
                 self.audio = true;
                 let bytes: Vec<_> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
                 json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":STANDARD.encode(bytes)}}})
@@ -641,6 +873,7 @@ impl Session {
                 let Some((name, _)) = self.pending.remove(&command_id) else {
                     return Ok(());
                 };
+                self.input_pending = true;
                 let result = media::tool_result(result);
                 self.memory.lock().unwrap().record(
                     false,
@@ -671,6 +904,7 @@ impl Session {
         };
         if value.get("goAway").is_some() {
             self.go_away = true;
+            crate::diag::log("live_go_away");
         }
         if let Some(update) = value.get("sessionResumptionUpdate")
             && update["resumable"] != false
@@ -697,6 +931,8 @@ impl Session {
             )
             .await?;
             self.awaiting_turn = true;
+            self.input_pending = true;
+            self.turn_had_output = false;
         }
         if invalidated {
             self.encoding.clear();
@@ -705,6 +941,8 @@ impl Session {
         }
         if value["serverContent"]["turnComplete"] == true && !nudged {
             self.awaiting_turn = false;
+            self.input_pending = false;
+            self.turn_had_output = false;
         }
         Ok(Some(invalidated))
     }
@@ -784,6 +1022,16 @@ impl Session {
         }
 
         self.malformed_calls = 0;
+        self.turn_had_output = true;
+        self.made_progress = true;
+        crate::diag::log(&format!(
+            "live_tool_calls names={}",
+            batch
+                .iter()
+                .map(|(_, name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
         self.tool_calls_turn += batch.len();
         self.nudges = 0;
         for (id, name, update) in batch {
@@ -829,6 +1077,7 @@ impl Session {
             for part in parts {
                 if let Some(data) = part.get("inlineData") {
                     let pcm = decode_audio(data)?;
+                    self.turn_had_output = true;
                     self.echo.speaker(&pcm);
                     match destination {
                         Destination::Brain(events) => events.emit(BrainEvent::Audio(pcm)).await?,
@@ -841,6 +1090,9 @@ impl Session {
                 if let Some(text) = part["text"].as_str()
                     && let Destination::Brain(events) = destination
                 {
+                    if !text.is_empty() {
+                        self.turn_had_output = true;
+                    }
                     self.model_buf.push_str(text);
                     events.emit(BrainEvent::TextDelta(text.into())).await?;
                 }
@@ -888,10 +1140,14 @@ impl Session {
                 && self.echo.allows_activity()
             {
                 self.user_spoke = true;
+                self.input_pending = true;
                 self.user_buf.push_str(text);
                 events.emit(BrainEvent::UserText(text.into())).await?;
             }
             if let Some(text) = content["outputTranscription"]["text"].as_str() {
+                if !text.is_empty() {
+                    self.turn_had_output = true;
+                }
                 self.model_buf.push_str(text);
                 events.emit(BrainEvent::TextDelta(text.into())).await?;
             }
@@ -922,6 +1178,20 @@ impl Session {
                 let promised = promises_action(&self.model_buf);
                 self.user_buf.clear();
                 self.model_buf.clear();
+                // User input went in and the turn ended with zero text,
+                // audio or tool calls: that is a failure to surface (and
+                // fall back from), not a Finished the panel swallows.
+                if self.input_pending && !self.turn_had_output && self.tool_calls_turn == 0 {
+                    crate::diag::log("live_empty_turn_complete");
+                    return Err(ModelError::Unavailable(
+                        "Gemini Live ended the turn with no response \
+                         (empty turnComplete: no text, audio or tool call)"
+                            .into(),
+                    ));
+                }
+                if self.turn_had_output {
+                    self.made_progress = true;
+                }
                 // Announced-but-did-nothing turn: keep the socket open and
                 // make the model actually call a tool instead of ending
                 // the turn on a promise (the observed Excel failure).
@@ -982,8 +1252,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn brain_setup_declares_blocking_tools_with_json_schema_and_resumption() {
+    fn fixture_live() -> Live {
         let profile = ProfileConfig {
             adapter: "gemini-live".into(),
             model: Some("fixture".into()),
@@ -993,8 +1262,13 @@ mod tests {
             reasoning_effort: None,
             allow_custom_endpoint_with_key: false,
         };
-        let live = Live::new(&profile, Some("fixture")).unwrap();
-        let setup = live.setup_message(true, Some("handle-1"));
+        Live::new(&profile, Some("fixture")).unwrap()
+    }
+
+    #[test]
+    fn brain_setup_declares_blocking_tools_with_json_schema_and_resumption() {
+        let live = fixture_live();
+        let setup = live.setup_message(true, Some("handle-1"), false);
         let setup = &setup["setup"];
         assert_eq!(setup["sessionResumption"]["handle"], "handle-1");
         assert!(setup["contextWindowCompression"]["slidingWindow"].is_object());
@@ -1021,9 +1295,101 @@ mod tests {
             assert!(names.contains(&required), "{names:?}");
         }
         // Speech-only sessions get no tools and no resumption.
-        let speech = live.setup_message(false, None);
+        let speech = live.setup_message(false, None, false);
         assert!(speech["setup"].get("tools").is_none());
         assert!(speech["setup"].get("sessionResumption").is_none());
+    }
+
+    #[test]
+    fn compat_setup_is_the_minimal_known_good_shape() {
+        let live = fixture_live();
+        let setup = live.setup_message(true, Some("handle-1"), true);
+        let setup = &setup["setup"];
+        // No new fields at all in compat mode.
+        assert!(setup.get("sessionResumption").is_none(), "{setup}");
+        assert!(setup.get("contextWindowCompression").is_none(), "{setup}");
+        // Transcription, system instruction and tools stay.
+        assert!(setup.get("inputAudioTranscription").is_some());
+        assert!(setup.get("outputAudioTranscription").is_some());
+        assert!(
+            setup["systemInstruction"]["parts"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("MusaDesk"))
+        );
+        let declarations = setup["tools"][0]["functionDeclarations"]
+            .as_array()
+            .unwrap();
+        assert!(declarations.len() >= 10);
+        for declaration in declarations {
+            assert!(declaration.get("behavior").is_none(), "{declaration}");
+            assert!(
+                declaration.get("parametersJsonSchema").is_none(),
+                "{declaration}"
+            );
+            assert_eq!(declaration["parameters"]["type"], "object", "{declaration}");
+        }
+    }
+
+    #[test]
+    fn schema_bounds_are_clamped_recursively_in_both_shapes() {
+        fn assert_clamped(value: &Value) {
+            match value {
+                Value::Object(fields) => {
+                    for (key, field) in fields {
+                        if matches!(key.as_str(), "minimum" | "maximum")
+                            && let Some(number) = field.as_f64()
+                        {
+                            assert!(number.abs() <= 1_000_000.0, "{key}={number}");
+                        }
+                        assert_clamped(field);
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(assert_clamped),
+                _ => {}
+            }
+        }
+        let live = fixture_live();
+        for compat in [false, true] {
+            assert_clamped(&live.setup_message(true, None, compat));
+        }
+        // Direct clamp: extremes shrink, sane bounds and other numbers stay.
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer", "minimum": i32::MIN, "maximum": u32::MAX},
+                "y": {"type": "number", "minimum": 0, "maximum": 1},
+                "items": {"type": "array", "maxItems": 9_999_999}
+            }
+        });
+        clamp_schema_bounds(&mut schema);
+        assert_eq!(schema["properties"]["x"]["minimum"], -1_000_000.0);
+        assert_eq!(schema["properties"]["x"]["maximum"], 1_000_000.0);
+        assert_eq!(schema["properties"]["y"]["maximum"], 1);
+        assert_eq!(schema["properties"]["items"]["maxItems"], 1_000_000.0);
+    }
+
+    #[test]
+    fn compat_retry_only_for_setup_shaped_failures() {
+        for error in [
+            ModelError::Transport("WebSocket closed with code 1007: bad field".into()),
+            ModelError::Transport("WebSocket closed with code 1008".into()),
+            ModelError::Transport("Gemini setup timed out after 15s (no setupComplete)".into()),
+            ModelError::Protocol("Expected Gemini setupComplete".into()),
+            ModelError::Protocol("Provider rejected the request (400)".into()),
+        ] {
+            assert!(setup_retry_worthwhile(&error), "{error}");
+        }
+        for error in [
+            ModelError::Protocol("Provider rejected the request (429)".into()),
+            ModelError::Transport("DNS lookup failed for WebSocket endpoint".into()),
+            ModelError::Transport("Cannot reach WebSocket endpoint".into()),
+            ModelError::Transport("WebSocket connect timed out after 15s".into()),
+            ModelError::Transport(
+                "WebSocket handshake rejected (HTTP 403). Check your API key.".into(),
+            ),
+        ] {
+            assert!(!setup_retry_worthwhile(&error), "{error}");
+        }
     }
 
     #[test]
