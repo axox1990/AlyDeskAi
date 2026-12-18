@@ -1,0 +1,84 @@
+# Windows Setup
+
+MusaDesk's primary target is Windows 11 (x86_64). It is a single console
+binary (`musadesk.exe`); there is no installer wizard and no background
+service, autostart, or administrator requirement.
+
+## Install
+
+No published MusaDesk releases exist yet, so build from source or use a
+release archive you trust:
+
+```powershell
+git clone https://github.com/axox1990/MusaDesk.git
+cd MusaDesk
+cargo build --release --locked
+.\target\release\musadesk.exe doctor
+```
+
+Once releases exist, `scripts/install.ps1` installs from a MusaDesk release
+base URL with SHA256 verification (it refuses plaintext HTTP and never
+fetches the upstream DeskDive binary):
+
+```powershell
+$env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+.\scripts\install.ps1
+```
+
+## First run
+
+- **SmartScreen**: the binary is unsigned, so Windows may warn on first
+  launch. Verify `SHA256SUMS` from the release, then choose
+  "More info" → "Run anyway" only if the hash matches.
+- **No admin needed**: run as your normal user. MusaDesk cannot (and
+  should not) control windows running elevated; UAC prompts and the secure
+  desktop are out of reach by design.
+- **Doctor first**: `musadesk doctor` checks capture, input injection,
+  monitor geometry/DPI, HUD scale, blocked apps/domains, and prints a data
+  disclosure (what leaves this machine and to which host) before any model
+  sees a screenshot.
+- **Model key**: enter it hidden, never paste it into chat or scripts:
+
+  ```powershell
+  $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
+  .\musadesk.exe run --text-only --prompt "Describe the active window."
+  ```
+
+  Or keep keys in `~/.config/musadesk/env` with restricted ACLs. Keys are
+  only sent to the provider's canonical host (or loopback) unless you
+  explicitly allow a custom endpoint.
+
+## Capture and input notes (Win32/GDI)
+
+- Capture uses GDI (`BitBlt` into a reused DIB section) with in-place
+  BGRA→RGBA conversion and unchanged-frame detection. DXGI Desktop
+  Duplication is evaluated in `FORK-NOTES.md` but not shipped yet: it needs
+  a supervised Windows 11 test bench (per-output duplication, multi-monitor
+  compositing, overlay exclusion) before it can replace GDI safely.
+- Multi-monitor and mixed-DPI setups are supported through virtual-desktop
+  coordinates; `doctor` reports each monitor's geometry and scale. The HUD
+  overlay is excluded from captures where the OS allows it.
+- Input uses `SendInput` with a human-like minimum-jerk glide at 120 Hz,
+  click dwell, and adaptive text batching. Windows 11 Notepad is detected
+  and kept on the slower per-character path that it handles reliably.
+- **Arabic text**: the console is set to UTF-8, but legacy PowerShell 5.1 /
+  conhost lacks bidirectional shaping, so Arabic replies can render
+  reversed there. Use Windows Terminal for correct Arabic display. This is a
+  console limitation, not a MusaDesk encoding bug.
+
+## Safety on Windows
+
+- Every point click/drag, plain Enter/Space, paste, app launch, and URL open
+  requires local owner confirmation in the HUD; destructive actions are
+  never remembered.
+- Terminals/shells (PowerShell, cmd, Windows Terminal, regedit, …),
+  password managers, and banking are blocked by default: screenshots of a
+  blocked foreground window are withheld and typing into terminals is
+  refused.
+- Moving the physical mouse, double-Escape, or the HUD Stop button halts
+  automation instantly; no MCP or relay client can undo a physical stop.
+- Remote (relay) actions are confirm-all by default: each screenshot and
+  action waits for your HUD confirmation naming the foreground app.
+
+See `SECURITY-AUDIT.md` and `relay/SECURITY.md` for the full model and
+known remaining limits (unsigned binary, no DPAPI key storage yet).

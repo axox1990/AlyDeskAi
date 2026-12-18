@@ -82,7 +82,7 @@ cargo build --release --locked
 ```
 
 Configure a model profile in `deskdive.toml` (see
-`deskdive.example.toml`): a cloud vision model for practical speed,
+`musadesk.example.toml`): a cloud vision model for practical speed,
 or Ollama on `127.0.0.1:11434` for fully local (slow) operation.
 API keys go in environment variables or `~/.config/deskdive/env`,
 never in the repo. First run: keep a hand on the mouse — moving it
@@ -100,7 +100,7 @@ destructive actions pause for an on-screen Confirm.
   legacy `~/.config/deskdive/env` fallback; `MUSADESK_SESSION` preferred
   with legacy `DESKDIVE_SESSION` accepted; remembered session writes to
   `~/.config/musadesk/session`, legacy path still read. New
-  `musadesk.example.toml`; old `deskdive.example.toml` kept.
+  `musadesk.example.toml`; old example removed in favour of `musadesk.example.toml`.
 - Internal identifiers (X11 atoms, KWin desktop file, env vars passed to
   child processes, upstream links/assets) intentionally left unchanged
   where renaming would break compatibility or attribution.

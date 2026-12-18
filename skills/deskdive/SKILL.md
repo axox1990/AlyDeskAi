@@ -61,7 +61,7 @@ Rules when editing host configs:
 
 - Interactive voice + screen session (uses Gemini Live if `GEMINI_API_KEY` is set): `deskdive run`
 - Typed session without audio (uses DeepSeek if `DEEPSEEK_API_KEY` is set): `deskdive run --text-only`
-- Custom model routes (including DeepSeek reasoning, local actions, or gateway routing): `deskdive run --config deskdive.example.toml`
+- Custom model routes (including DeepSeek reasoning, local actions, or gateway routing): `musadesk run --config musadesk.example.toml`
 - Capture and model benchmarks: `deskdive bench --output runs/bench --json`
 
 DeskDive pauses immediately when physical mouse or keyboard input crosses the deadband, stops on double-Escape or clicking `Stop`, and blocks destructive actions (`Confirm action?`) until a user clicks `Confirm` on the desktop overlay.

@@ -865,7 +865,7 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
 #[test]
 fn example_profiles_resolve_offline_without_provider_credentials() {
     test_key_env();
-    let mut config = RoutingConfig::from_file("deskdive.example.toml").unwrap();
+    let mut config = RoutingConfig::from_file("musadesk.example.toml").unwrap();
     assert_eq!(config.routing.speech, "disabled");
     assert_eq!(config.routing.brain, "fast");
     assert_eq!(config.routing.motor, "direct");

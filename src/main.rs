@@ -92,7 +92,7 @@ enum Command {
         headless_i_understand_the_risk: bool,
     },
     /// Check the desktop, audio tools, local workers and model configuration.
-    #[command(after_help = examples!("doctor", "doctor --json | jq .", "doctor --config deskdive.example.toml"))]
+    #[command(after_help = examples!("doctor", "doctor --json | jq .", "doctor --config musadesk.example.toml"))]
     Doctor {
         /// Print one JSON report with checks and suggested fixes.
         #[arg(long)]
@@ -112,7 +112,7 @@ enum Command {
         json: bool,
     },
     /// Serve desktop tools over line-delimited JSON-RPC on standard I/O.
-    #[command(after_help = examples!("mcp --print-config", "mcp --headless --headless-i-understand-the-risk", "mcp --config deskdive.example.toml"))]
+    #[command(after_help = examples!("mcp --print-config", "mcp --headless --headless-i-understand-the-risk", "mcp --config musadesk.example.toml"))]
     Mcp {
         /// Print an OpenCode stdio server configuration and exit.
         #[arg(long)]

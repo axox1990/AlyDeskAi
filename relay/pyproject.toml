@@ -1,0 +1,16 @@
+# MusaDesk relay — Python standard library only, no third-party dependencies.
+# This file exists to document that fact and pin the supported Python version;
+# there is nothing to pip-install. Run directly: python3 relay.py
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "musadesk-relay"
+version = "0.1.0"
+description = "Self-hosted HTTPS MCP relay for MusaDesk phone connectors (Gemini / Claude custom connectors)"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools]
+py-modules = ["relay"]

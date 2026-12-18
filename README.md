@@ -41,12 +41,12 @@ cargo build --release --locked
 Once releases exist, `scripts/install.ps1` / `scripts/install.sh` install from a release base URL you explicitly trust (HTTPS only, SHA-256 verified, no default download source):
 
 ```powershell
-$env:MUSADESK_BASE_URL = 'https://example.com/musadesk/releases/download/v0.1.0'
+$env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
 .\scripts\install.ps1
 ```
 
 ```sh
-MUSADESK_BASE_URL=https://example.com/musadesk/releases/download/v0.1.0 sh scripts/install.sh
+MUSADESK_BASE_URL=https://github.com/axox1990/MusaDesk/releases/download/v0.1.0 sh scripts/install.sh
 ```
 
 First-run notes: Windows binaries are **unsigned**, so SmartScreen may warn — verify `SHA256SUMS`, then *More info → Run anyway*. macOS needs Screen Recording + Accessibility permissions and Gatekeeper clearance (see [docs/macos.md](docs/macos.md)). Linux control is full on X11; **Wayland is view-only** for now (see [docs/wayland.md](docs/wayland.md)).

@@ -1,20 +1,15 @@
-# DeskDive
+# MusaDesk
 
-> Native Rust open-source alternative to OpenAI Skydive for Linux (X11 live-tested; Wayland feature-gated), Windows, and macOS. Single ~17 MB binary with click-through screen annotations, any-model routing (OpenAI-compatible APIs, DeepSeek, Gemini 4 Live, Ollama, local Whisper STT, or local CUDA workers), and an MCP stdio server.
+> AI desktop control for Windows 11, Linux, and macOS, forked from DeskDive by lymvista (thank you to the original author; MIT OR Apache-2.0 notices preserved in NOTICE). Fast human-like mouse/keyboard, Arabic+English safety gate with owner confirmation, any-model routing (Gemini Live, DeepSeek, Anthropic, OpenAI-compatible, Ollama), local MCP stdio server, and a self-hosted HTTPS relay so Gemini / Claude phone custom connectors can control the PC with confirm-all remote policy.
 
 ## Core Resources
 
-- [Repository](https://github.com/lymvista/DeskDive): Source code, issue tracker, and MIT OR Apache-2.0 licensed Rust crate
-- [Product Homepage](https://lymvista.github.io/DeskDive/): Overview, quickstart install commands, and platform summary
-- [Engineering Notes (v0.3.0 & Protocol Direction)](https://lymvista.github.io/DeskDive/notes/v0-3-and-protocol/): v0.3.0 changes, current turn-based HTTP limits vs streaming protocols, and planned experiments on local transport, lower-friction Confirm safety, and tunable pacing (en, zh-CN, ja, ko, es, pt-BR)
-- [OpenAI Skydive Alternative Comparison](https://lymvista.github.io/DeskDive/openai-skydive-alternative/): Side-by-side comparison of DeskDive and OpenAI Skydive with verified benchmark methodology
-- [Skydive Cost Math](https://lymvista.github.io/DeskDive/skydive-cost-math/): Continuous streaming quota breakdown vs 4-layer local execution
-- [Local-First & Privacy Boundary](https://lymvista.github.io/DeskDive/local-first/): Offline Ollama + keyless local Whisper + CUDA workers and what data leaves your machine
-- [EEA / UK / Switzerland Alternative](https://lymvista.github.io/DeskDive/openai-skydive-alternative-eu-uk/): Cross-platform option without regional personal Pro exclusions or macOS lock-in
-- [简体中文主页](https://lymvista.github.io/DeskDive/zh/): Chinese overview, quickstart, comparison, benchmarks, and FAQ
-- [Agent Installation Skill](https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md): Step-by-step installation, `deskdive doctor --json`, and non-destructive MCP wiring instructions
-- [Example Routing Configuration](https://raw.githubusercontent.com/lymvista/DeskDive/main/deskdive.example.toml): Profiles for Gemini 4 Live, DeepSeek fast/reasoning, local grounding/action/verification engines, and aggregate gateway routing
-- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.sh): POSIX shell installer with SHA256 verification and Cargo source fallback
-- [Install Script (Windows)](https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1): PowerShell installer with SHA256 verification
-- [Full Context Index](https://lymvista.github.io/DeskDive/llms-full.txt): Single-file documentation, CLI reference, benchmarks, and FAQ for AI retrieval
-- [Third-Party Notices](https://raw.githubusercontent.com/lymvista/DeskDive/main/NOTICE): Upstream credits and permissive dependency licenses
+- [Repository](https://github.com/axox1990/MusaDesk): Source code and issue tracker
+- [README](https://github.com/axox1990/MusaDesk/blob/main/README.md): Install commands (Windows/Linux/macOS), doctor/run, MCP, phone connector, safety model — Arabic + English
+- [Example Routing Configuration](https://raw.githubusercontent.com/axox1990/MusaDesk/main/musadesk.example.toml)
+- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.sh): Requires MUSADESK_BASE_URL pointing at a trusted MusaDesk release; SHA256 verified
+- [Install Script (Windows)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.ps1): Requires MUSADESK_BASE_URL pointing at a trusted MusaDesk release; SHA256 verified
+- [Relay](https://github.com/axox1990/MusaDesk/tree/main/relay): Self-hosted MCP relay for Gemini / Claude custom connectors
+- [Security Audit](https://github.com/axox1990/MusaDesk/blob/main/SECURITY-AUDIT.md)
+- [Upstream DeskDive](https://github.com/lymvista/DeskDive): Original project MusaDesk is based on
+- [Third-Party Notices](https://raw.githubusercontent.com/axox1990/MusaDesk/main/NOTICE)

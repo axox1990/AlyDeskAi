@@ -8,7 +8,7 @@ $ProgressPreference = 'SilentlyContinue'
 #   .\target\release\musadesk.exe doctor
 # Once MusaDesk releases exist, point MUSADESK_BASE_URL at the HTTPS base
 # URL of a MusaDesk release you trust, e.g.
-#   $env:MUSADESK_BASE_URL = 'https://example.com/musadesk/releases/download/v0.1.0'
+#   $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
 if (-not $env:MUSADESK_BASE_URL) {
     throw 'MUSADESK_BASE_URL is not set. MusaDesk has no published releases yet; build from this fork with: cargo build --release --locked'
 }

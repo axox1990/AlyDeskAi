@@ -122,7 +122,7 @@ deskdive bench --output runs/local --json
 
 ### Conecte um modelo e execute
 
-1. Salve chaves de API localmente fora do git (pule esta etapa se for usar `Ollama` local + [`deskdive.example.toml`](../../deskdive.example.toml)):
+1. Salve chaves de API localmente fora do git (pule esta etapa se for usar `Ollama` local + [`musadesk.example.toml`](../../musadesk.example.toml)):
 
    ```sh
    mkdir -p ~/.config/deskdive && chmod 700 ~/.config/deskdive
@@ -140,7 +140,7 @@ deskdive bench --output runs/local --json
    deskdive run --text-only --prompt "Describe the active window."
 
    # Roteamento explícito em TOML (Ollama, DeepSeek fast/reason, GPU local ou gateway)
-   deskdive run --config deskdive.example.toml
+   musadesk run --config musadesk.example.toml
    ```
 
 ---
@@ -152,7 +152,7 @@ O runtime padrão do DeskDive (`motor = "direct"`, `verify = "os"`) **não tem n
 
 | Cenário | Configuração recomendada | Custo vs. Skydive (`$100–$500/mês`) | Variável / config necessário |
 | --- | --- | --- | --- |
-| **Grátis e 100% offline** | `Ollama` local + Whisper local (`openai-transcribe`) + `direct` / `os` | **$0** (roda no seu hardware; sem CUDA) | Apontar `[profiles.*]` em [`deskdive.example.toml`](../../deskdive.example.toml) para `127.0.0.1` (sem chave no localhost) |
+| **Grátis e 100% offline** | `Ollama` local + Whisper local (`openai-transcribe`) + `direct` / `os` | **$0** (roda no seu hardware; sem CUDA) | Apontar `[profiles.*]` em [`musadesk.example.toml`](../../musadesk.example.toml) para `127.0.0.1` (sem chave no localhost) |
 | **Uso diário econômico** | `DeepSeek` (`deepseek-chat` rápido ou raciocínio baixo) + `direct` / `os` | **Centavos por hora** de uso típico de tokens (sob demanda) | `DEEPSEEK_API_KEY` |
 | **Voz + tela em tempo real** | `Gemini 4 Live` (`models/gemini-4-live`) + `passthrough` | **Cobrança por minuto de API** enquanto a sessão estiver ativa | `GEMINI_API_KEY` |
 | **GPU local de alta taxa** | `Dexter-1-0.8B` (`24.83 ms` ponteiro) + `VLX-Decide-1.0-2B` | **$0** de taxa de API (`~3.1 GiB` / `5.7 GiB` VRAM) | [`engine/dexter`](../../engine/dexter) e [`engine/vlx`](../../engine/vlx) opcionais (`OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY` para planejadores na nuvem) |
@@ -211,7 +211,7 @@ O runtime padrão do DeskDive (`motor = "direct"`, `verify = "os"`) **não tem n
 
 ![Ciclo de quatro etapas do DeskDive: captura, planejador/roteador, trava de segurança e executor local](../../assets/deskdive-how-it-works.png)
 
-Loops tradicionais de captura travam entre cliques esperando idas e vindas na nuvem. O DeskDive mantém o roteamento intercambiável em [`deskdive.example.toml`](../../deskdive.example.toml) enquanto executa captura, checagem de foco de janela do sistema e controle de segurança localmente em Rust.
+Loops tradicionais de captura travam entre cliques esperando idas e vindas na nuvem. O DeskDive mantém o roteamento intercambiável em [`musadesk.example.toml`](../../musadesk.example.toml) enquanto executa captura, checagem de foco de janela do sistema e controle de segurança localmente em Rust.
 
 ---
 

@@ -485,7 +485,7 @@ fn audio_tool(dir: &tempfile::TempDir, name: &str, script: &str) -> std::path::P
     let path = dir.path().join(name);
     fs::write(path.with_extension("sh"), script).unwrap();
     symlink(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio/test_tool.sh"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio_test_tool.sh"),
         &path,
     )
     .unwrap();

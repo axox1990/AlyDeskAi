@@ -1,0 +1,7 @@
+# Grounder engine (serve.py) runtime dependencies.
+# A local vision model backend (transformers/torch) is loaded lazily by
+# serve.py depending on the configured model and is intentionally not pinned
+# here; install the stack your model needs.
+fastapi
+uvicorn
+pillow
