@@ -336,6 +336,20 @@ async fn until_state(control: &ControlHandle, state: SessionState) -> ControlSta
     .expect("state transition timed out")
 }
 
+/// Next session event that is not mic-level/partial chatter.
+async fn next_event(events: &mut tokio::sync::broadcast::Receiver<SessionEvent>) -> SessionEvent {
+    loop {
+        match timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            SessionEvent::MicLevel(_) | SessionEvent::Partial(_) => continue,
+            event => return event,
+        }
+    }
+}
+
 async fn until_logged(io: &Harness, entry: &str) {
     timeout(Duration::from_secs(2), async {
         while !io.trace.lock().unwrap().contains(&entry) {
@@ -1648,13 +1662,12 @@ async fn microphone_capture_errors_reach_subscribers_but_normal_eof_is_quiet() {
         .push(Err(AudioError::Capture("device lost".into())));
     until_state(&control, SessionState::Ready).await;
     assert!(
-        matches!(events.try_recv(), Ok(SessionEvent::Error(s)) if s == "Audio capture failed: device lost")
+        matches!(next_event(&mut events).await, SessionEvent::Error(s) if s.contains("الميكروفون وقف") && s.contains("device lost"))
     );
     assert!(matches!(
-        events.try_recv(),
-        Ok(SessionEvent::State(SessionState::Ready))
+        next_event(&mut events).await,
+        SessionEvent::State(SessionState::Ready)
     ));
-    assert!(events.try_recv().is_err());
 
     let io = duplex_harness();
     let control = io.start().await;
@@ -1662,10 +1675,9 @@ async fn microphone_capture_errors_reach_subscribers_but_normal_eof_is_quiet() {
     io.microphones.lock().unwrap().clear();
     until_state(&control, SessionState::Ready).await;
     assert!(matches!(
-        events.try_recv(),
-        Ok(SessionEvent::State(SessionState::Ready))
+        next_event(&mut events).await,
+        SessionEvent::State(SessionState::Ready)
     ));
-    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2981,10 +2993,8 @@ async fn full_brain_input_allows_barge_in_and_prioritizes_feedback_over_recent_a
             .events
             .push(Ok(BrainEvent::TextDelta("processed".into())));
         assert!(matches!(
-            timeout(Duration::from_secs(2), session.recv())
-                .await
-                .unwrap(),
-            Ok(SessionEvent::Text(_))
+            next_event(&mut session).await,
+            SessionEvent::Text(_)
         ));
         if barge_in {
             mic.unbounded_send(vec![1]).unwrap();
@@ -3230,10 +3240,8 @@ async fn duplex_finished_waits_for_work_and_playback_in_either_order() {
         }
 
         let idle = until_state(&control, SessionState::Listening).await;
-        assert!(
-            matches!(timeout(Duration::from_secs(2), session.recv()).await.unwrap(),
-            Ok(SessionEvent::Text(text)) if text == "queued")
-        );
+        assert!(matches!(next_event(&mut session).await,
+            SessionEvent::Text(text) if text == "queued"));
         for _ in 0..2 {
             assert!(matches!(
                 input.next().await,

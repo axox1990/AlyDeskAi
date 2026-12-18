@@ -176,6 +176,10 @@ pub enum SessionEvent {
         review_id: u64,
         summary: String,
     },
+    /// Microphone level 0-100, throttled; proves capture is live.
+    MicLevel(u8),
+    /// Live speech transcript fragment (or a hearing indicator).
+    Partial(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

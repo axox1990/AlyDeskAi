@@ -22,6 +22,8 @@ pub struct GuiOptions {
     /// unavailable; the note is a human explanation shown in the panel
     /// (for example a missing `GEMINI_API_KEY`) and the mic is disabled.
     pub voice_note: Option<String>,
+    /// Active provider + fallbacks, e.g. "Gemini ← NVIDIA عند نفاد الحصة".
+    pub provider_note: Option<String>,
 }
 
 /// The GUI could not start or died unexpectedly.
@@ -102,14 +104,19 @@ pub(crate) fn status_rgb(state: SessionState) -> (u8, u8, u8) {
 /// data disclosure (double-click launch hides the console, so this panel
 /// is where Aly reads it).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn welcome_text(voice_note: Option<&str>) -> String {
+pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>) -> String {
     let mut text = String::from(
         "أهلاً بيك 👋 أنا موسى.\n\
          مرّر الماوس فوق الفقاعة أو دوس عليها عشان تفتح اللوحة، واسحبها عشان تحركها من مكانها.\n\
          اكتب أمرك تحت ودوس إرسال (أو Enter) وأنا هنفذه على الجهاز.\n",
     );
+    if let Some(provider) = provider_note {
+        text.push_str(&format!("النموذج الشغال: {provider}\n"));
+    }
     match voice_note {
-        None => text.push_str("الصوت شغال: اتكلم على طول، أو دوس 🎙 عشان توقف السمع وتشغله تاني.\n"),
+        None => text.push_str(
+            "الصوت شغال: اتكلم على طول وهتشوف مستوى صوتك على زرار 🎙، أو دوسه عشان توقف السمع وتشغله تاني. الصوت محتاج Gemini دايمًا.\n",
+        ),
         Some(note) => {
             text.push_str(&format!("🎙 الصوت مش متاح دلوقتي: {note}\n"));
         }
@@ -347,7 +354,9 @@ pub(crate) fn mic_action(state: SessionState, voice_available: bool) -> MicActio
     }
     match state {
         SessionState::Listening => MicAction::Pause,
-        SessionState::Paused | SessionState::Editing => MicAction::Resume,
+        // Ready too: capture may have died or never started, and the mic
+        // button must restart it instead of doing nothing.
+        SessionState::Paused | SessionState::Editing | SessionState::Ready => MicAction::Resume,
         _ => MicAction::None,
     }
 }
@@ -397,14 +406,14 @@ mod tests {
 
     #[test]
     fn welcome_explains_voice_stop_confirmations_and_disclosure() {
-        let with_voice = welcome_text(None);
+        let with_voice = welcome_text(None, None);
         assert!(with_voice.contains("الصوت شغال"));
         assert!(with_voice.contains("إيقاف"));
         assert!(with_voice.contains("تأكيدك"));
         assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار (Gemini)"));
         assert!(with_voice.contains("الترمينال والبنوك ومدير كلمات السر"));
 
-        let without_voice = welcome_text(Some("مفتاح GEMINI_API_KEY مش موجود"));
+        let without_voice = welcome_text(Some("مفتاح GEMINI_API_KEY مش موجود"), None);
         assert!(without_voice.contains("الصوت مش متاح دلوقتي: مفتاح GEMINI_API_KEY مش موجود"));
         assert!(!without_voice.contains("الصوت شغال: اتكلم"));
         // Disclosure is present either way.
@@ -545,7 +554,8 @@ mod tests {
         assert_eq!(mic_action(SessionState::Listening, true), MicAction::Pause);
         assert_eq!(mic_action(SessionState::Paused, true), MicAction::Resume);
         assert_eq!(mic_action(SessionState::Editing, true), MicAction::Resume);
-        assert_eq!(mic_action(SessionState::Ready, true), MicAction::None);
+        // Ready = capture died/never started: mic button restarts it.
+        assert_eq!(mic_action(SessionState::Ready, true), MicAction::Resume);
         assert_eq!(mic_action(SessionState::Running, true), MicAction::None);
         assert_eq!(mic_action(SessionState::Terminated, true), MicAction::None);
         assert_eq!(mic_action(SessionState::Listening, false), MicAction::None);

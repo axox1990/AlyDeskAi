@@ -20,6 +20,7 @@ impl Default for RoutingConfig {
                 motor: "direct".into(),
                 verify: "os".into(),
             },
+            brain_fallbacks: Vec::new(),
             profiles: BTreeMap::new(),
             verify_roi: None,
             blocked_apps: None,
@@ -38,15 +39,48 @@ impl RoutingConfig {
                 config.profiles.insert(name.into(), profile);
             }
         }
-        if config.profiles.contains_key("live") && !text_only {
-            config.routing.brain = "live".into();
-            config.routing.speech = "passthrough".into();
-        } else if config.profiles.contains_key("fast") {
-            config.routing.brain = "fast".into();
-        } else if config.profiles.contains_key("live") {
-            config.routing.brain = "live".into();
+        // NVIDIA (build.nvidia.com) is OpenAI-compatible: auto-detect the
+        // key in the env file, no hand-written TOML needed. The model must
+        // support vision + tool calls; NVIDIA_MODEL in the env file
+        // overrides the default. Voice still requires Gemini Live.
+        if credential_present("NVIDIA_API_KEY") {
+            let mut profile = ProfileConfig::new("openai-compat");
+            profile.endpoint = Some("https://integrate.api.nvidia.com/v1".into());
+            profile.api_key_env = Some("NVIDIA_API_KEY".into());
+            profile.model = Some(
+                secret("NVIDIA_MODEL")
+                    .map(|value| value.0)
+                    .unwrap_or_else(|| "meta/llama-3.2-90b-vision-instruct".into()),
+            );
+            // The key goes only to NVIDIA's own host (bound below too).
+            profile.allow_custom_endpoint_with_key = true;
+            config.profiles.insert("nvidia".into(), profile);
+        }
+        let order: &[&str] = if text_only {
+            &["fast", "nvidia", "live"]
+        } else {
+            &["live", "nvidia", "fast"]
+        };
+        let mut available = order
+            .iter()
+            .filter(|name| config.profiles.contains_key(**name));
+        if let Some(primary) = available.next() {
+            config.routing.brain = (*primary).into();
+            if *primary == "live" {
+                config.routing.speech = "passthrough".into();
+            }
+            config.brain_fallbacks = available.map(|name| (*name).to_string()).collect();
         }
         config
+    }
+
+    /// Human labels for the primary brain and its fallbacks, for the GUI
+    /// panel. Names only, never key values.
+    pub fn provider_labels(&self) -> Vec<String> {
+        std::iter::once(&self.routing.brain)
+            .chain(self.brain_fallbacks.iter())
+            .map(|name| provider_label(name, self.profiles.get(name)))
+            .collect()
     }
 
     pub fn from_toml_str(source: &str) -> Result<Self, ModelError> {
@@ -132,6 +166,7 @@ fn key_variable_host(variable: &str) -> Option<&'static str> {
         "ANTHROPIC_API_KEY" => "api.anthropic.com",
         "CEREBRAS_API_KEY" => "api.cerebras.ai",
         "OPENAI_API_KEY" => "api.openai.com",
+        "NVIDIA_API_KEY" => "integrate.api.nvidia.com",
         _ => return None,
     })
 }
@@ -183,6 +218,18 @@ fn warn_unknown_model(profile: &ProfileConfig) {
             "warning: model '{model}' for adapter '{}' does not match a known model family for that provider; check the ID against current provider docs (it is still used as configured)",
             profile.adapter
         );
+    }
+}
+
+pub fn provider_label(name: &str, profile: Option<&ProfileConfig>) -> String {
+    match name {
+        "live" => "Gemini".into(),
+        "nvidia" => "NVIDIA".into(),
+        "fast" => "DeepSeek".into(),
+        "disabled" => "مفيش نموذج".into(),
+        other => profile
+            .map(|p| format!("{other} ({})", p.adapter))
+            .unwrap_or_else(|| other.to_string()),
     }
 }
 
@@ -441,6 +488,15 @@ pub fn disclosure_lines(config: &RoutingConfig) -> Vec<String> {
             profile.adapter
         ));
     }
+    for name in &config.brain_fallbacks {
+        if let Ok(profile) = config.profile(name) {
+            lines.push(format!(
+                "brain fallback: {} ({name}) — used only if the primary brain fails \
+                 before responding (e.g. quota); same commands/screenshots payload",
+                profile.adapter
+            ));
+        }
+    }
     lines.push(
         "Screenshots of blocked apps (password managers, terminals, banking by default) \
          are withheld in the models layer; a blocked app visible in the background of a \
@@ -459,7 +515,10 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
     let policy = config.scope_policy();
     let routes = &config.routing;
     let mut active = BTreeMap::new();
-    for name in [&routes.speech, &routes.brain, &routes.motor, &routes.verify] {
+    for name in [&routes.speech, &routes.brain, &routes.motor, &routes.verify]
+        .into_iter()
+        .chain(config.brain_fallbacks.iter())
+    {
         if active.contains_key(name) {
             continue;
         }
@@ -522,12 +581,38 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
         },
         brain: match &brain_route.gateway {
             Some(g) => g.brain.clone(),
-            None => brain::build_with_motor_and_policy(
-                &brain_route.profile,
-                brain_route.key(),
-                motor_mode,
-                policy.clone(),
-            )?,
+            None => {
+                let primary = brain::build_with_motor_and_policy(
+                    &brain_route.profile,
+                    brain_route.key(),
+                    motor_mode,
+                    policy.clone(),
+                )?;
+                let mut providers = vec![(
+                    provider_label(&routes.brain, Some(&brain_route.profile)),
+                    primary,
+                )];
+                for name in &config.brain_fallbacks {
+                    let route = &active[name];
+                    if route.gateway.is_some() {
+                        continue;
+                    }
+                    providers.push((
+                        provider_label(name, Some(&route.profile)),
+                        brain::build_with_motor_and_policy(
+                            &route.profile,
+                            route.key(),
+                            motor_mode,
+                            policy.clone(),
+                        )?,
+                    ));
+                }
+                if providers.len() > 1 {
+                    Arc::new(brain::FallbackBrain::new(providers))
+                } else {
+                    providers.into_iter().next().unwrap().1
+                }
+            }
         },
         motor: match &motor_route.gateway {
             Some(g) => g.motor.clone(),

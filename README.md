@@ -81,7 +81,7 @@ musadesk run                                      # interactive session (voice w
 musadesk run --config musadesk.example.toml       # explicit model routing (Ollama / DeepSeek / gateways)
 ```
 
-In the bubble, replies and confirmations appear inside the panel with correct Arabic rendering; voice is live when `GEMINI_API_KEY` is set (the mic button mutes/resumes it, and the panel explains if the key is missing). The panel collapses when the mouse leaves — click the bubble to pin it open. Plain mouse movement never interrupts work; the Stop button, double-Escape, or a deliberate press outside MusaDesk's windows pauses instantly. In a terminal session, type `quit` or press Escape twice to stop.
+In the bubble — the only on-screen element in GUI mode, no top HUD pill — replies and confirmations appear inside the panel with correct Arabic rendering; voice is live when `GEMINI_API_KEY` is set (the mic button shows your voice level, mutes/restarts capture, and the panel explains in Arabic if the mic or key fails). Multiple keys can live in the env file together (`GEMINI_API_KEY`, `NVIDIA_API_KEY`, `DEEPSEEK_API_KEY`): Gemini is primary with voice, NVIDIA/DeepSeek are auto-detected fallbacks for typed commands when the primary fails before responding (e.g. quota), and the panel names the active provider. `NVIDIA_MODEL` in the env file overrides the default NVIDIA vision model. The panel collapses when the mouse leaves — click the bubble to pin it open. Plain mouse movement never interrupts work; the Stop button, double-Escape, or a deliberate press outside MusaDesk's windows pauses instantly. In a terminal session, type `quit` or press Escape twice to stop.
 
 ### Local MCP (Claude Code, Cursor, Codex, OpenCode)
 
@@ -217,7 +217,7 @@ musadesk run                                      # جلسة تفاعلية (ص�
 musadesk run --config musadesk.example.toml       # توجيه نماذج صريح
 ```
 
-في الفقاعة الردود والتأكيدات بتظهر جوه اللوحة بعربي سليم، والصوت شغال لو `GEMINI_API_KEY` موجود (زر الميكروفون بيكتم/يرجع، واللوحة بتشرح لو المفتاح ناقص). اللوحة بتصغر لما تبعد الماوس، وانقر الفقاعة عشان تثبتها مفتوحة. حركة الماوس العادية ما بتوقفش الشغل أبدًا؛ زر الإيقاف أو Escape مرتين أو ضغطة مقصودة بره نوافذ MusaDesk بيوقفوا فورًا. وفي جلسة الترمينال اكتب `quit` أو Escape مرتين للإيقاف.
+في الفقاعة — العنصر الوحيد على الشاشة في وضع الواجهة، مفيش شريط HUD علوي — الردود والتأكيدات بتظهر جوه اللوحة بعربي سليم، والصوت شغال لو `GEMINI_API_KEY` موجود (زر الميكروفون بيوريك مستوى صوتك وبيكتم/يرجع يشغّل السمع، واللوحة بتشرح بالعربي لو الميكروفون أو المفتاح فيه مشكلة). تقدر تحط أكتر من مفتاح في ملف env مع بعض (`GEMINI_API_KEY` و`NVIDIA_API_KEY` و`DEEPSEEK_API_KEY`): Gemini الأساسي ومعاه الصوت، وNVIDIA وDeepSeek بدائل بتتكتشف لوحدها للأوامر المكتوبة لو الأساسي ما ردش (الحصة خلصت مثلًا)، واللوحة بتقول المزود الشغال. سطر `NVIDIA_MODEL` في ملف env بيغير موديل NVIDIA الافتراضي. اللوحة بتصغر لما تبعد الماوس، وانقر الفقاعة عشان تثبتها مفتوحة. حركة الماوس العادية ما بتوقفش الشغل أبدًا؛ زر الإيقاف أو Escape مرتين أو ضغطة مقصودة بره نوافذ MusaDesk بيوقفوا فورًا. وفي جلسة الترمينال اكتب `quit` أو Escape مرتين للإيقاف.
 
 ### MCP محلي (Claude Code وغيره)
 

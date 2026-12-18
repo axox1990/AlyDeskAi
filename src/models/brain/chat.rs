@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     control::{Evidence, ResultMsg, Update},
-    models::{SCREEN_CONTENT_GUARD, ScopePolicy, Verdict},
+    models::{ScopePolicy, Verdict, brain_system_instruction},
 };
 use tools::FinishOnSuccess;
 
@@ -330,7 +330,7 @@ impl Chat {
         // Anthropic takes the guard as its top-level `system` field (see
         // anthropic::request); the chat protocols take a system message.
         let system = (!matches!(self.protocol, Protocol::Anthropic))
-            .then(|| json!({"role":"system","content":SCREEN_CONTENT_GUARD}));
+            .then(|| json!({"role":"system","content":brain_system_instruction()}));
         let mut payload = json!({
             "model":self.model, "stream":true,
             "messages":system.iter().chain(messages).chain(turn).collect::<Vec<_>>(),

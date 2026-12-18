@@ -131,6 +131,8 @@ enum GuiUpdate {
     Note(String),
     ErrorNote(String),
     Review { review_id: u64, summary: String },
+    MicLevel(u8),
+    Partial(String),
 }
 
 pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(), GuiError> {
@@ -150,7 +152,15 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
     let (ready_tx, ready_rx) = oneshot::channel::<Result<isize, String>>();
     std::thread::Builder::new()
         .name("musadesk-gui".to_string())
-        .spawn(move || gui_thread(updates_rx, actions_tx, options.voice_note, ready_tx))
+        .spawn(move || {
+            gui_thread(
+                updates_rx,
+                actions_tx,
+                options.voice_note,
+                options.provider_note,
+                ready_tx,
+            )
+        })
         .map_err(|e| GuiError(format!("Could not start the GUI thread: {e}")))?;
     let hwnd = ready_rx
         .await
@@ -193,7 +203,17 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                         }
                     }
                     Some(GuiAction::MicToggle) => {
-                        let result = match mic_action(state, voice_available) {
+                        let action = mic_action(state, voice_available);
+                        match action {
+                            MicAction::Pause => send_update(GuiUpdate::Note(
+                                "🎙 وقفت السمع. دوس 🎙 تاني عشان أشغّله.".into(),
+                            )),
+                            MicAction::Resume => send_update(GuiUpdate::Note(
+                                "🎙 بشغّل الميكروفون… اتكلم وهتشوف مستوى صوتك على الزرار.".into(),
+                            )),
+                            MicAction::None => {}
+                        }
+                        let result = match action {
                             MicAction::Pause => Some(control.pause().await),
                             MicAction::Resume => Some(control.resume().await),
                             MicAction::None => None,
@@ -229,6 +249,12 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                     Ok(SessionEvent::Review { review_id, summary }) => {
                         state = SessionState::Reviewing;
                         send_update(GuiUpdate::Review { review_id, summary });
+                    }
+                    Ok(SessionEvent::MicLevel(level)) => {
+                        send_update(GuiUpdate::MicLevel(level));
+                    }
+                    Ok(SessionEvent::Partial(text)) => {
+                        send_update(GuiUpdate::Partial(text));
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         send_update(GuiUpdate::ErrorNote(
@@ -289,13 +315,14 @@ fn gui_thread(
     updates: std_mpsc::Receiver<GuiUpdate>,
     actions: mpsc::UnboundedSender<GuiAction>,
     voice_note: Option<String>,
+    provider_note: Option<String>,
     ready: oneshot::Sender<Result<isize, String>>,
 ) {
     // Physical pixels on this thread only; restored before it exits so no
     // other code inherits the awareness context.
     let previous_dpi =
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    match create_window(updates, actions, voice_note) {
+    match create_window(updates, actions, voice_note, provider_note) {
         Ok(hwnd) => {
             let _ = ready.send(Ok(hwnd as isize));
             pump();
@@ -360,6 +387,8 @@ struct GuiState {
     panel: Panel,
     state: SessionState,
     voice_note: Option<String>,
+    mic_level: u8,
+    hearing: String,
     transcript: Transcript,
     review_id: Option<u64>,
     review_answered: bool,
@@ -607,6 +636,7 @@ fn create_window(
     updates: std_mpsc::Receiver<GuiUpdate>,
     actions: mpsc::UnboundedSender<GuiAction>,
     voice_note: Option<String>,
+    provider_note: Option<String>,
 ) -> Result<HWND, String> {
     let instance = unsafe { GetModuleHandleW(null()) };
     let class = WNDCLASSW {
@@ -632,7 +662,7 @@ fn create_window(
         x: work.right - margin,
         y: work.bottom - margin,
     };
-    let welcome = welcome_text(voice_note.as_deref());
+    let welcome = welcome_text(voice_note.as_deref(), provider_note.as_deref());
     let state = Box::new(GuiState {
         hwnd: null_mut(),
         title: null_mut(),
@@ -653,6 +683,8 @@ fn create_window(
         panel: Panel::new(),
         state: SessionState::Ready,
         voice_note,
+        mic_level: 0,
+        hearing: String::new(),
         transcript: Transcript::new(welcome.clone()),
         review_id: None,
         review_answered: false,
@@ -1024,10 +1056,11 @@ fn apply_mode(state: &mut GuiState, focus_input: bool) {
 
 /// Title, button labels and enablement for the current session state.
 fn refresh_controls(state: &GuiState) {
-    set_text(
-        state.title,
-        &title_line(state.state, state.voice_available()),
-    );
+    let mut title = title_line(state.state, state.voice_available());
+    if state.state == SessionState::Listening && !state.hearing.trim().is_empty() {
+        title = format!("🎙 سامعك: {}", state.hearing.trim());
+    }
+    set_text(state.title, &title);
     set_text(
         state.pin_btn,
         if state.panel.pinned {
@@ -1036,14 +1069,19 @@ fn refresh_controls(state: &GuiState) {
             "📌 ثبّت"
         },
     );
-    set_text(
-        state.mic_btn,
-        if state.state == SessionState::Listening && state.voice_available() {
-            "🎙 شغال"
-        } else {
-            "🎙 صوت"
-        },
-    );
+    let mic_label = if state.state == SessionState::Listening && state.voice_available() {
+        let bars = match state.mic_level {
+            0..=4 => "▁",
+            5..=19 => "▂",
+            20..=44 => "▄",
+            45..=74 => "▆",
+            _ => "█",
+        };
+        format!("🎙 {bars} سامعك")
+    } else {
+        "🎙 صوت".to_string()
+    };
+    set_text(state.mic_btn, &mic_label);
     let terminated = state.state == SessionState::Terminated;
     let enable = |hwnd: HWND, on: bool| unsafe {
         EnableWindow(hwnd, i32::from(on));
@@ -1117,6 +1155,16 @@ fn handle_update(state: &mut GuiState, update: GuiUpdate) {
         GuiUpdate::ErrorNote(error) => {
             let chunk = state.transcript.error(&error);
             append_transcript(state, &chunk);
+        }
+        GuiUpdate::MicLevel(level) => {
+            if level != state.mic_level {
+                state.mic_level = level;
+                refresh_controls(state);
+            }
+        }
+        GuiUpdate::Partial(text) => {
+            state.hearing = text;
+            refresh_controls(state);
         }
         GuiUpdate::Review { review_id, summary } => {
             state.state = SessionState::Reviewing;

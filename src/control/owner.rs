@@ -441,6 +441,11 @@ impl Owner {
             self.status.state = Ready;
             self.listen();
             self.present().await?;
+        } else if self.status.state == Ready && self.speech.is_none() {
+            // Mic button after capture died (or never started): restart
+            // listening instead of doing nothing.
+            self.listen();
+            self.present().await?;
         }
         Ok(())
     }

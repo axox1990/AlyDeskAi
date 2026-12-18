@@ -542,17 +542,38 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
                 None
             } else if config.routing.brain == "disabled" {
                 Some(
-                    "مفيش مفتاح نموذج، فالصوت والردود مش هيشتغلوا. حط GEMINI_API_KEY في ملف ~/.config/musadesk/env وافتح الأداة تاني."
+                    "مفيش مفتاح نموذج، فالصوت والردود مش هيشتغلوا. حط GEMINI_API_KEY (صوت وكتابة) أو NVIDIA_API_KEY (كتابة بس) في ملف ~/.config/musadesk/env وافتح الأداة تاني."
                         .into(),
                 )
             } else {
                 Some(
-                    "محتاج GEMINI_API_KEY في ملف ~/.config/musadesk/env. الكتابة شغالة عادي."
+                    "الصوت محتاج GEMINI_API_KEY في ملف ~/.config/musadesk/env. الكتابة شغالة عادي بالمزود الحالي."
                         .into(),
                 )
             };
-            let control = session(desktop, models, false, true, hud).await?;
-            let result = gui::run_gui(control.clone(), gui::GuiOptions { voice_note }).await;
+            let labels = config.provider_labels();
+            let provider_note = Some(match labels.split_first() {
+                Some((primary, [])) => primary.clone(),
+                Some((primary, rest)) => {
+                    format!(
+                        "{primary} (وبدّل تلقائيًا لـ{} لو الحصة خلصت)",
+                        rest.join(" ← ")
+                    )
+                }
+                None => "مفيش نموذج".into(),
+            });
+            // The floating bubble/panel is the ONLY on-screen element:
+            // no top HUD pill in GUI mode. Status and confirmations live
+            // in the panel; the overlay is a no-op here.
+            let control = session(desktop, models, true, true, hud).await?;
+            let result = gui::run_gui(
+                control.clone(),
+                gui::GuiOptions {
+                    voice_note,
+                    provider_note,
+                },
+            )
+            .await;
             control.stop().await?;
             result?;
         }

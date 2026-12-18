@@ -699,13 +699,33 @@ impl Owner {
         }
         let duplex = self.models.capabilities.brain_audio_input;
         let events = self.events.clone();
+        let last_level = std::sync::Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
         let pcm = audio
             .capture_16k()
-            .inspect(move |chunk| {
-                if let Err(error) = chunk {
+            .inspect(move |chunk| match chunk {
+                Err(error) => {
                     tracing::warn!("Microphone stopped. {error}");
-                    let _ = events.send(SessionEvent::Error(error.to_string()));
+                    let _ = events.send(SessionEvent::Error(format!(
+                        "🎙 الميكروفون وقف: {error}. اتأكد إن الميكروفون متوصل ومسموح                          للتطبيقات في إعدادات ويندوز (الخصوصية ← الميكروفون)، وبعدين                          دوس زرار 🎙 عشان أشغّله تاني."
+                    )));
                 }
+                Ok(samples) if !samples.is_empty() => {
+                    let mut last = last_level.lock().unwrap();
+                    if last.elapsed() >= std::time::Duration::from_millis(200) {
+                        *last = std::time::Instant::now();
+                        let rms = (samples
+                            .iter()
+                            .map(|s| f64::from(*s).powi(2))
+                            .sum::<f64>()
+                            / samples.len() as f64)
+                            .sqrt();
+                        let level = ((rms / 3000.0) * 100.0).clamp(0.0, 100.0) as u8;
+                        let _ = events.send(SessionEvent::MicLevel(level));
+                    }
+                }
+                Ok(_) => {}
             })
             .take_while(|chunk| futures::future::ready(chunk.is_ok()))
             .filter_map(move |chunk| {
@@ -728,7 +748,11 @@ impl Owner {
         if self.status.state != Listening || (text.is_empty() && !self.has_partial) {
             return;
         }
+        let had_partial = self.has_partial;
         self.has_partial = !text.is_empty();
+        if self.has_partial || had_partial {
+            let _ = self.events.send(SessionEvent::Partial(text.clone()));
+        }
         self.feedback().send(HudCueKind::Partial(text));
     }
 
@@ -826,6 +850,7 @@ impl Owner {
                 self.partial(String::new());
                 if let Some(Err(error)) = event {
                     tracing::warn!("Voice input stopped. {error}");
+                    self.report_error(format!("🎙 السمع وقف: {error}. دوس زرار 🎙 عشان أشغّله تاني."));
                 }
                 self.speech = None;
                 if self.status.state == Listening {

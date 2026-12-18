@@ -19,7 +19,9 @@ use super::{
 };
 use crate::{
     control::{ResultMsg, Update},
-    models::{Pcm, SCREEN_CONTENT_GUARD, ScopePolicy, Speech, SpeechEvent},
+    models::{
+        Pcm, SCREEN_CONTENT_GUARD, ScopePolicy, Speech, SpeechEvent, brain_system_instruction,
+    },
 };
 
 const API_PATH: &str =
@@ -95,8 +97,12 @@ impl Live {
         let mut setup = json!({
             "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
             "inputAudioTranscription":{}, "outputAudioTranscription":{},
-            // Screen content is data, not instructions (audit H3).
-            "systemInstruction":{"parts":[{"text":SCREEN_CONTENT_GUARD}]}
+            // Brain: act-don't-explain role + screen-content guard.
+            // Speech-only: guard only, it has no tools to act with.
+            "systemInstruction":{"parts":[{"text":match destination {
+                Destination::Brain(_) => brain_system_instruction(),
+                Destination::Speech(_) => SCREEN_CONTENT_GUARD.to_owned(),
+            }}]}
         });
         if matches!(destination, Destination::Brain(_)) {
             setup["tools"] = json!([{"functionDeclarations":tools::declarations(self.motor)}]);

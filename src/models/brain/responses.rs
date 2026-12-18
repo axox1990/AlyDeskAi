@@ -16,12 +16,7 @@ use super::{
 };
 
 fn instructions() -> String {
-    format!(
-        "You are MusaDesk, a desktop assistant. Use the provided tools to carry out the \
-         user's request. Use the latest screenshot, and use normalized coordinates from 0 \
-         to 1 when specifying points. Check tool results before reporting success. {}",
-        crate::models::SCREEN_CONTENT_GUARD
-    )
+    crate::models::brain_system_instruction()
 }
 
 #[derive(Clone)]

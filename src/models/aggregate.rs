@@ -15,12 +15,13 @@ use serde_json::{Value, json};
 use super::{
     Brain, BrainEvent, BrainInput, Check, Ctx, Input, ModelBundle, ModelCapabilities, ModelError,
     Motor, MotorEvent, MotorGoal, MotorStatus, OsPredicate, Output, Pcm, ProfileConfig,
-    SCREEN_CONTENT_GUARD, ScopePolicy, Speech, SpeechEvent, Verdict, Verify,
+    ScopePolicy, Speech, SpeechEvent, Verdict, Verify,
     brain::{
         media::{jpeg, tool_result},
         tools::{valid_point, validated},
         transport::{Records, Transport, invalid_response, output, receive, send},
     },
+    brain_system_instruction,
 };
 use crate::{control::Envelope, desktop::Observation};
 
@@ -87,7 +88,7 @@ impl Gateway {
                 if path == "/brain" {
                     // The gateway must forward this as the model's system
                     // instruction: screen content is data, not orders.
-                    request["system_instruction"] = json!(SCREEN_CONTENT_GUARD);
+                    request["system_instruction"] = json!(brain_system_instruction());
                 }
                 request
             };
