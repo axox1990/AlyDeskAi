@@ -87,7 +87,9 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                 SessionEvent::Review { summary, .. } => {
                     eprintln!("Confirm action? {summary}");
                 }
-                SessionEvent::MicLevel(_) | SessionEvent::Partial(_) => {}
+                SessionEvent::MicLevel(_)
+                | SessionEvent::Partial(_)
+                | SessionEvent::UserText(_) => {}
             },
             line = lines.recv(), if !eof => {
                 let Some(line) = line else {

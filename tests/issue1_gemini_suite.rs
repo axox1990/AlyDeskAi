@@ -240,7 +240,7 @@ async fn live_declares_normalized_points_pixel_bounds_and_integer_constraints() 
             .unwrap()
             .iter()
             .find(|tool| tool["name"] == name)
-            .unwrap()["parameters"]["properties"]
+            .unwrap()["parametersJsonSchema"]["properties"]
     };
     let click = properties("click");
     assert_eq!(click["count"]["minimum"], 1);
@@ -822,13 +822,13 @@ async fn live_scroll_requires_whole_nonzero_wheel_ticks_in_range() {
     let mut live = Live::open().await;
     let tools = live.declarations.as_array().unwrap();
     assert!(tools.iter().all(|t| {
-        t["parameters"]["properties"]
+        t["parametersJsonSchema"]["properties"]
             .get("finish_on_success")
             .is_none()
     }));
     let scroll = tools.iter().find(|t| t["name"] == "scroll").unwrap();
     assert_eq!(
-        scroll["parameters"]["properties"]["delta"],
+        scroll["parametersJsonSchema"]["properties"]["delta"],
         json!({"type":"integer","minimum":-20,"maximum":20})
     );
     let args = |delta: Value| json!({"target":"Page","delta":delta});
@@ -845,4 +845,193 @@ async fn live_scroll_requires_whole_nonzero_wheel_ticks_in_range() {
             matches!(live.accepted("scroll",args(good),seq).await,Update::Ready(Action::Scroll{delta,..}) if delta==expected)
         );
     }
+}
+
+/// Open one brain stream against the mock server, returning the raw setup
+/// frame so resumption/history behaviour can be asserted.
+async fn open_raw(
+    listener: &TcpListener,
+    brain: &Arc<dyn Brain>,
+) -> (
+    Socket,
+    Value,
+    UnboundedSender<BrainInput>,
+    UnboundedReceiver<Result<BrainEvent, ModelError>>,
+) {
+    let ctx = Ctx {
+        session_id: "test".into(),
+        generation_id: 1,
+        deadline: Instant::now() + Duration::from_secs(10),
+        cancellation_token: tokio_util::sync::CancellationToken::new(),
+    };
+    let (input, rx) = unbounded();
+    let (tx, events) = unbounded();
+    let mut output = brain.open(ctx, rx.boxed());
+    tokio::spawn(async move {
+        while let Some(event) = output.next().await {
+            if tx.unbounded_send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let (stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut socket = accept_async(stream).await.unwrap();
+    let setup = receive(&mut socket).await;
+    send(&mut socket, json!({"setupComplete":{}})).await;
+    (socket, setup, input, events)
+}
+
+#[tokio::test]
+async fn live_promise_without_tool_call_is_nudged_then_acts_and_resumes_next_turn() {
+    let (listener, brain) = adapter().await;
+    let (mut socket, setup, input, mut events) = open_raw(&listener, &brain).await;
+    // Tools are declared BLOCKING with JSON Schema, resumption requested.
+    let declarations = setup["setup"]["tools"][0]["functionDeclarations"]
+        .as_array()
+        .unwrap();
+    assert!(declarations.iter().all(|d| d["behavior"] == "BLOCKING"));
+    assert!(
+        declarations
+            .iter()
+            .all(|d| d["parametersJsonSchema"]["type"] == "object" && d.get("parameters").is_none())
+    );
+    assert!(setup["setup"]["sessionResumption"].is_object());
+
+    send(
+        &mut socket,
+        json!({"sessionResumptionUpdate":{"newHandle":"handle-xyz","resumable":true}}),
+    )
+    .await;
+    input
+        .unbounded_send(BrainInput::Text(
+            "اعمل ملف إكسل لحركات الصندوق لسنة 2027".into(),
+        ))
+        .unwrap();
+    assert!(
+        receive(&mut socket).await["realtimeInput"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("حركات الصندوق")
+    );
+    // The exact observed failure: announces, calls nothing, turn ends.
+    send(
+        &mut socket,
+        json!({"serverContent":{
+            "outputTranscription":{"text":"سأقوم بتجهيز الأعمدة الأساسية لحركة الصندوق في ملف الإكسيل."},
+            "turnComplete":true}}),
+    )
+    .await;
+    // Adapter must not finish the turn; it nudges the model to act.
+    let nudge = receive(&mut socket).await;
+    assert!(
+        nudge["realtimeInput"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("called no tool"),
+        "{nudge}"
+    );
+    // Model now actually calls a tool; it routes to a control Update.
+    send(
+        &mut socket,
+        json!({"toolCall":{"functionCalls":[
+            {"id":"c1","name":"text","args":{"text":"حركة الصندوق"}}]}}),
+    )
+    .await;
+    let mut update = None;
+    while update.is_none() {
+        match events.next().await.unwrap().unwrap() {
+            BrainEvent::Update {
+                envelope,
+                update: u,
+            } => {
+                assert_eq!(envelope.command_id, "c1");
+                update = Some(u);
+            }
+            BrainEvent::TextDelta(_) | BrainEvent::UserText(_) => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert!(matches!(update, Some(Update::Ready(Action::Text { .. }))));
+    input
+        .unbounded_send(BrainInput::ToolResult {
+            command_id: "c1".into(),
+            result: ResultMsg::Failed("fixture".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        receive(&mut socket).await["toolResponse"]["functionResponses"][0]["id"],
+        "c1"
+    );
+    send(&mut socket, json!({"serverContent":{"turnComplete":true}})).await;
+    loop {
+        match events.next().await.unwrap().unwrap() {
+            BrainEvent::Finished => break,
+            BrainEvent::TextDelta(_) | BrainEvent::UserText(_) => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    drop(input);
+    drop(socket);
+
+    // Next turn (owner retired the dialogue): same brain resumes with the
+    // server handle instead of starting a forgetful session.
+    let (mut socket, setup, input, _events) = open_raw(&listener, &brain).await;
+    assert_eq!(setup["setup"]["sessionResumption"]["handle"], "handle-xyz");
+    input
+        .unbounded_send(BrainInput::Text("نفذ".into()))
+        .unwrap();
+    let next = receive(&mut socket).await;
+    assert_eq!(next["realtimeInput"]["text"], "نفذ", "{next}");
+}
+
+#[tokio::test]
+async fn live_without_resumption_handle_replays_local_transcript() {
+    let (listener, brain) = adapter().await;
+    let (mut socket, _setup, input, mut events) = open_raw(&listener, &brain).await;
+    input
+        .unbounded_send(BrainInput::Text("اعمل ملف حركات الصندوق مقسم شهور".into()))
+        .unwrap();
+    let _ = receive(&mut socket).await;
+    send(
+        &mut socket,
+        json!({"serverContent":{
+            "inputTranscription":{"text":"اعمل ملف حركات الصندوق"},
+            "outputTranscription":{"text":"تمام، الإكسيل مفتوح وجاهز."},
+            "turnComplete":true}}),
+    )
+    .await;
+    let mut saw_user_text = false;
+    loop {
+        match events.next().await.unwrap().unwrap() {
+            BrainEvent::Finished => break,
+            BrainEvent::UserText(text) => saw_user_text = text.contains("حركات الصندوق"),
+            BrainEvent::TextDelta(_) => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert!(saw_user_text, "input transcription must reach the panel");
+    drop(input);
+    drop(socket);
+
+    // No handle was issued: the next socket gets the transcript as history
+    // before the new prompt, so "نفذ" still refers to the agreed task.
+    let (mut socket, setup, input, _events) = open_raw(&listener, &brain).await;
+    assert!(setup["setup"]["sessionResumption"].get("handle").is_none());
+    let history = receive(&mut socket).await;
+    assert_eq!(history["clientContent"]["turnComplete"], false, "{history}");
+    let turns = history["clientContent"]["turns"].as_array().unwrap();
+    let joined: String = turns
+        .iter()
+        .filter_map(|t| t["parts"][0]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(joined.contains("حركات الصندوق"), "{joined}");
+    assert!(joined.contains("الإكسيل مفتوح"), "{joined}");
+    input
+        .unbounded_send(BrainInput::Text("نفذ".into()))
+        .unwrap();
+    assert_eq!(receive(&mut socket).await["realtimeInput"]["text"], "نفذ");
 }

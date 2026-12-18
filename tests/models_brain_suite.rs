@@ -1226,6 +1226,10 @@ async fn live_brain_accepts_one_genuine_interruption_and_rejects_invalid_pcm() {
     tx.unbounded_send(BrainInput::Audio(vec![12000; 320]))
         .unwrap();
     assert_eq!(out.try_next().await.unwrap(), Some(BrainEvent::Interrupted));
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(BrainEvent::UserText("wait".into()))
+    );
     assert!(matches!(out.try_next().await, Err(ModelError::Protocol(_))));
     server.await.unwrap();
 }

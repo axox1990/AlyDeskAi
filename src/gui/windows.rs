@@ -128,6 +128,7 @@ enum GuiAction {
 enum GuiUpdate {
     State(SessionState),
     ReplyDelta(String),
+    UserDelta(String),
     Note(String),
     ErrorNote(String),
     Review { review_id: u64, summary: String },
@@ -214,8 +215,8 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                             MicAction::None => {}
                         }
                         let result = match action {
-                            MicAction::Pause => Some(control.pause().await),
-                            MicAction::Resume => Some(control.resume().await),
+                            MicAction::Pause => Some(control.set_mic(false).await),
+                            MicAction::Resume => Some(control.set_mic(true).await),
                             MicAction::None => None,
                         };
                         if let Some(Err(e)) = result {
@@ -242,6 +243,9 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                     }
                     Ok(SessionEvent::Text(delta)) => {
                         send_update(GuiUpdate::ReplyDelta(delta));
+                    }
+                    Ok(SessionEvent::UserText(delta)) => {
+                        send_update(GuiUpdate::UserDelta(delta));
                     }
                     Ok(SessionEvent::Error(error)) => {
                         send_update(GuiUpdate::ErrorNote(error));
@@ -1146,6 +1150,10 @@ fn handle_update(state: &mut GuiState, update: GuiUpdate) {
         }
         GuiUpdate::ReplyDelta(delta) => {
             let chunk = state.transcript.reply_delta(&delta);
+            append_transcript(state, &chunk);
+        }
+        GuiUpdate::UserDelta(delta) => {
+            let chunk = state.transcript.user_delta(&delta);
             append_transcript(state, &chunk);
         }
         GuiUpdate::Note(note) => {

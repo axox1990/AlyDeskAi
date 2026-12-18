@@ -199,7 +199,9 @@ impl Dialogue {
                             busy || !self.deferred.is_empty()
                         }
                         BrainEvent::Audio(_) => reviewing || has_deferred_audio,
-                        BrainEvent::Finished | BrainEvent::Interrupted => false,
+                        BrainEvent::Finished
+                        | BrainEvent::Interrupted
+                        | BrainEvent::UserText(_) => false,
                     };
                     if defer {
                         self.defer(event)?;
@@ -624,6 +626,9 @@ impl Owner {
             BrainEvent::Interrupted => self.barge_in().await,
             BrainEvent::TextDelta(text) => {
                 let _ = self.events.send(SessionEvent::Text(text));
+            }
+            BrainEvent::UserText(text) => {
+                let _ = self.events.send(SessionEvent::UserText(text));
             }
         }
     }

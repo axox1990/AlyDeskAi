@@ -2,6 +2,7 @@
 //! are mono signed little-endian PCM at 16 kHz and 24 kHz respectively.
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -34,17 +35,66 @@ impl Update {
     pub(crate) const LIVE_TOOL_CANCELLED: &str = "Tool call cancelled";
 }
 
+/// Conversation memory shared by every socket this brain opens. The owner
+/// retires a dialogue after each turn (and a mic toggle/stop can too), so
+/// without this each utterance started a brand-new Live session and the
+/// model forgot the task it had just agreed to ("نفذ" -> "ننفذ ايه؟").
+/// Two layers: the server session-resumption handle when the provider
+/// issues one, plus a local transcript replayed as clientContent history
+/// when no handle is available.
+#[derive(Default)]
+struct Memory {
+    handle: Option<String>,
+    /// (is_model, text) in order, bounded.
+    history: VecDeque<(bool, String)>,
+}
+
+const HISTORY_LIMIT: usize = 48;
+const HISTORY_ENTRY_CHARS: usize = 2_000;
+
+impl Memory {
+    fn record(&mut self, is_model: bool, text: &str) {
+        let text: String = text.trim().chars().take(HISTORY_ENTRY_CHARS).collect();
+        if text.is_empty() {
+            return;
+        }
+        // Merge consecutive fragments from the same side.
+        if let Some((last_model, last)) = self.history.back_mut()
+            && *last_model == is_model
+            && last.chars().count() + text.chars().count() <= HISTORY_ENTRY_CHARS
+        {
+            if !last.ends_with([' ', '\n']) {
+                last.push(' ');
+            }
+            last.push_str(&text);
+            return;
+        }
+        self.history.push_back((is_model, text));
+        while self.history.len() > HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::models) struct Live {
     motor: super::MotorMode,
     policy: ScopePolicy,
     transport: Transport,
     model: String,
+    memory: Arc<Mutex<Memory>>,
 }
 
 enum Destination {
     Brain(Events<BrainEvent>),
     Speech(Events<SpeechEvent>),
+}
+
+enum ServeEnd {
+    Done,
+    /// Server closed the socket (goAway/session limit) while the owner
+    /// still wants this dialogue: reconnect and resume.
+    Reconnect,
 }
 
 impl Live {
@@ -84,7 +134,51 @@ impl Live {
             policy,
             transport,
             model: format!("models/{}", model.trim_start_matches("models/")),
+            memory: Arc::new(Mutex::new(Memory::default())),
         })
+    }
+
+    /// The setup frame for one socket. Brain sessions declare the desktop
+    /// tools as BLOCKING function calls with plain JSON Schema
+    /// (`parametersJsonSchema`): the declarations use JSON-Schema types
+    /// ("object"/"string"/minimum/maximum), which the OpenAPI-subset
+    /// `parameters` field does not accept as-is, and a non-blocking default
+    /// lets the model announce a plan and end its turn before acting.
+    /// Session resumption + context compression keep the conversation
+    /// alive across sockets and past the audio+video session limit.
+    fn setup_message(&self, brain: bool, handle: Option<&str>) -> Value {
+        let mut setup = json!({
+            "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
+            "inputAudioTranscription":{}, "outputAudioTranscription":{},
+            "contextWindowCompression":{"slidingWindow":{}},
+            // Brain: act-don't-explain role + screen-content guard.
+            // Speech-only: guard only, it has no tools to act with.
+            "systemInstruction":{"parts":[{"text":match brain {
+                true => brain_system_instruction(),
+                false => SCREEN_CONTENT_GUARD.to_owned(),
+            }}]}
+        });
+        if brain {
+            let declarations: Vec<Value> = tools::declarations(self.motor)
+                .into_iter()
+                .map(|mut declaration| {
+                    if let Some(parameters) = declaration
+                        .as_object_mut()
+                        .and_then(|object| object.remove("parameters"))
+                    {
+                        declaration["parametersJsonSchema"] = parameters;
+                    }
+                    declaration["behavior"] = json!("BLOCKING");
+                    declaration
+                })
+                .collect();
+            setup["tools"] = json!([{"functionDeclarations":declarations}]);
+            setup["sessionResumption"] = match handle {
+                Some(handle) => json!({"handle":handle}),
+                None => json!({}),
+            };
+        }
+        json!({"setup":setup})
     }
 
     async fn run(
@@ -93,31 +187,73 @@ impl Live {
         mut input: Input<BrainInput>,
         destination: Destination,
     ) -> Result<(), ModelError> {
-        let mut socket = self.transport.connect_with_retry("", true).await?;
-        let mut setup = json!({
-            "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
-            "inputAudioTranscription":{}, "outputAudioTranscription":{},
-            // Brain: act-don't-explain role + screen-content guard.
-            // Speech-only: guard only, it has no tools to act with.
-            "systemInstruction":{"parts":[{"text":match destination {
-                Destination::Brain(_) => brain_system_instruction(),
-                Destination::Speech(_) => SCREEN_CONTENT_GUARD.to_owned(),
-            }}]}
-        });
-        if matches!(destination, Destination::Brain(_)) {
-            setup["tools"] = json!([{"functionDeclarations":tools::declarations(self.motor)}]);
+        let mut open = true;
+        let mut reconnects = 0;
+        loop {
+            match self.serve(&ctx, &mut input, &destination, &mut open).await {
+                Ok(ServeEnd::Done) => return Ok(()),
+                Ok(ServeEnd::Reconnect) if reconnects < 3 => {
+                    reconnects += 1;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                Ok(ServeEnd::Reconnect) => return Ok(()),
+                Err(error) => {
+                    // A stale resumption handle must not brick the brain:
+                    // drop it and retry once with the local transcript.
+                    let had_handle = self.memory.lock().unwrap().handle.take().is_some();
+                    if had_handle && open && reconnects < 3 {
+                        reconnects += 1;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
         }
-        send(&mut socket, json!({"setup":setup})).await?;
+    }
+
+    async fn serve(
+        &self,
+        ctx: &Ctx,
+        input: &mut Input<BrainInput>,
+        destination: &Destination,
+        open: &mut bool,
+    ) -> Result<ServeEnd, ModelError> {
+        let brain = matches!(destination, Destination::Brain(_));
+        let (handle, history) = {
+            let memory = self.memory.lock().unwrap();
+            (
+                memory.handle.clone(),
+                memory.history.iter().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let mut socket = self.transport.connect_with_retry("", true).await?;
+        send(&mut socket, self.setup_message(brain, handle.as_deref())).await?;
         let ack = receive(&mut socket).await?.ok_or_else(invalid_response)?;
         if ack.get("setupComplete").is_none() {
             return Err(ModelError::Protocol("Expected Gemini setupComplete".into()));
         }
+        // No resumption handle: replay the local transcript so this socket
+        // still remembers the task from earlier turns.
+        if brain && handle.is_none() && !history.is_empty() {
+            let turns: Vec<Value> = history
+                .iter()
+                .map(|(is_model, text)| {
+                    json!({"role":if *is_model {"model"} else {"user"},
+                           "parts":[{"text":text}]})
+                })
+                .collect();
+            send(
+                &mut socket,
+                json!({"clientContent":{"turns":turns,"turnComplete":false}}),
+            )
+            .await?;
+        }
 
         let mut session = Session {
             policy: self.policy.clone(),
+            memory: self.memory.clone(),
             ..Session::default()
         };
-        let mut open = true;
         let mut ready_frame: Option<EncodedFrame> = None;
         let mut next_frame = Instant::now();
         loop {
@@ -130,27 +266,24 @@ impl Live {
                     tokio::task::unconstrained(receive(&mut socket)).now_or_never()
                 {
                     let Some(invalidated) = session
-                        .handle_incoming(&ctx, &destination, &mut socket, incoming?)
+                        .handle_incoming(ctx, destination, &mut socket, incoming?)
                         .await?
                     else {
-                        return Ok(());
+                        return Ok(if *open && session.should_reconnect() {
+                            ServeEnd::Reconnect
+                        } else {
+                            ServeEnd::Done
+                        });
                     };
                     if invalidated {
                         ready_frame = None;
                     }
-                    if open
+                    if *open
                         && let Some(item) = tokio::task::unconstrained(input.next()).now_or_never()
                     {
                         let eligible = ready_frame.is_none() && Instant::now() >= next_frame;
                         session
-                            .handle_input(
-                                &mut input,
-                                &mut socket,
-                                &mut open,
-                                next_frame,
-                                item,
-                                eligible,
-                            )
+                            .handle_input(input, &mut socket, open, next_frame, item, eligible)
                             .await?;
                     }
                     tokio::task::consume_budget().await;
@@ -176,20 +309,20 @@ impl Live {
                 break;
             }
 
-            if open
+            if *open
                 && session.encoding.is_empty()
                 && ready_frame.is_none()
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
             {
                 session
-                    .drain_and_admit(&mut input, &mut socket, &mut open, next_frame, false)
+                    .drain_and_admit(input, &mut socket, open, next_frame, false)
                     .await?;
             }
             // An audio end can trigger the model's final reply. Let an admitted
             // screenshot or deferred tool response finish first, without
             // blocking reads or earlier PCM.
-            if !open
+            if !*open
                 && session.encoding.is_empty()
                 && ready_frame.is_none()
                 && session.deferred_tools.is_empty()
@@ -204,7 +337,7 @@ impl Live {
                 }
                 if !session.awaiting_turn {
                     let _ = socket.close(None).await;
-                    return Ok(());
+                    return Ok(ServeEnd::Done);
                 }
             }
             tokio::task::consume_budget().await;
@@ -213,19 +346,25 @@ impl Live {
                     ready_frame = Some(frame);
                 }
                 incoming = receive(&mut socket) => {
-                    match session.handle_incoming(&ctx, &destination, &mut socket, incoming?).await? {
-                        None => return Ok(()),
+                    match session.handle_incoming(ctx, destination, &mut socket, incoming?).await? {
+                        None => {
+                            return Ok(if *open && session.should_reconnect() {
+                                ServeEnd::Reconnect
+                            } else {
+                                ServeEnd::Done
+                            })
+                        }
                         Some(true) => ready_frame = None,
                         Some(false) => {}
                     }
                 }
-                item = input.next(), if open => {
+                item = input.next(), if *open => {
                     let eligible = ready_frame.is_none() && Instant::now() >= next_frame;
                     session
                         .handle_input(
-                            &mut input,
+                            input,
                             &mut socket,
-                            &mut open,
+                            open,
                             next_frame,
                             item,
                             eligible,
@@ -233,7 +372,7 @@ impl Live {
                         .await?;
                 }
                 _ = tokio::time::sleep_until(next_frame),
-                    if open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() => {}
+                    if *open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() => {}
             }
         }
     }
@@ -282,9 +421,51 @@ fn decode_audio(data: &Value) -> Result<Pcm, ModelError> {
         .collect())
 }
 
+/// The model ended its turn announcing future action ("سأقوم بتجهيز...",
+/// "I will now...") instead of calling a tool. Deliberately narrow:
+/// questions and explanations must not trigger the act-now nudge.
+fn promises_action(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "سأقوم",
+        "سأبدأ",
+        "سأنفذ",
+        "سأجهز",
+        "سأعد",
+        "سأفتح",
+        "سأكتب",
+        "سأنشئ",
+        "سأعمل",
+        "سوف أقوم",
+        "سوف أبدأ",
+        "هنفذ",
+        "هجهز",
+        "هبدأ",
+        "هعمل",
+        "هفتح",
+        "i will now",
+        "i'll now",
+        "i will start",
+        "i'll start",
+        "let me start",
+        "let me open",
+        "let me create",
+    ];
+    let lower = text.to_lowercase();
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 #[derive(Default)]
 struct Session {
     policy: ScopePolicy,
+    memory: Arc<Mutex<Memory>>,
+    /// This turn's transcriptions, committed to memory at turnComplete.
+    user_buf: String,
+    model_buf: String,
+    tool_calls_turn: usize,
+    nudges: usize,
+    user_spoke: bool,
+    nudge_pending: bool,
+    go_away: bool,
     blocked_notified: bool,
     audio: bool,
     encoding: FuturesUnordered<BoxFuture<'static, EncodedFrame>>,
@@ -302,6 +483,10 @@ struct Session {
 }
 
 impl Session {
+    fn should_reconnect(&self) -> bool {
+        self.go_away || self.memory.lock().unwrap().handle.is_some()
+    }
+
     fn admit_latest(&mut self) {
         if let Some((observation, revision)) = self.latest.take() {
             self.encoding.push(
@@ -437,11 +622,16 @@ impl Session {
     ) -> Result<(), ModelError> {
         let value = match item {
             BrainInput::Observation { .. } => unreachable!("observations use the video encoder"),
-            BrainInput::Text(text) => json!({"realtimeInput":{"text":text}}),
+            BrainInput::Text(text) => {
+                self.user_spoke = true;
+                self.memory.lock().unwrap().record(false, &text);
+                json!({"realtimeInput":{"text":text}})
+            }
             BrainInput::Audio(pcm) => {
                 if pcm.is_empty() || !self.echo.microphone(&pcm) {
                     return Ok(());
                 }
+                self.user_spoke = true;
                 self.audio = true;
                 let bytes: Vec<_> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
                 json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":STANDARD.encode(bytes)}}})
@@ -451,8 +641,16 @@ impl Session {
                 let Some((name, _)) = self.pending.remove(&command_id) else {
                     return Ok(());
                 };
+                let result = media::tool_result(result);
+                self.memory.lock().unwrap().record(
+                    false,
+                    &format!(
+                        "[tool {name} result: {}]",
+                        result["status"].as_str().unwrap_or("done")
+                    ),
+                );
                 json!({"toolResponse":{"functionResponses":[{
-                    "id":command_id,"name":name,"response":{"result":media::tool_result(result)}
+                    "id":command_id,"name":name,"response":{"result":result}
                 }]}})
             }
         };
@@ -471,6 +669,15 @@ impl Session {
         let Some(value) = incoming else {
             return Ok(None);
         };
+        if value.get("goAway").is_some() {
+            self.go_away = true;
+        }
+        if let Some(update) = value.get("sessionResumptionUpdate")
+            && update["resumable"] != false
+            && let Some(handle) = update["newHandle"].as_str().filter(|h| !h.is_empty())
+        {
+            self.memory.lock().unwrap().handle = Some(handle.to_owned());
+        }
         if let (Destination::Brain(events), Some(call)) = (destination, value.get("toolCall")) {
             self.interrupted = false;
             self.tool_calls(ctx, events, socket, call).await?;
@@ -478,12 +685,25 @@ impl Session {
             return Ok(Some(false));
         }
         let invalidated = self.receive(ctx, destination, &value).await?;
+        let nudged = self.nudge_pending;
+        if self.nudge_pending {
+            self.nudge_pending = false;
+            self.nudges += 1;
+            tracing::warn!("Live model announced an action without a tool call; nudging it to act");
+            send(
+                socket,
+                json!({"realtimeInput":{"text":
+                    "[MusaDesk: you announced an action but called no tool, so nothing                      happened on the computer. Call the tool NOW (semantic_action, click,                      text or key) and actually do the task you just described. Do not                      reply with another plan or promise.]"}}),
+            )
+            .await?;
+            self.awaiting_turn = true;
+        }
         if invalidated {
             self.encoding.clear();
             self.latest = None;
             self.scene = tools::Scene::default();
         }
-        if value["serverContent"]["turnComplete"] == true {
+        if value["serverContent"]["turnComplete"] == true && !nudged {
             self.awaiting_turn = false;
         }
         Ok(Some(invalidated))
@@ -564,7 +784,13 @@ impl Session {
         }
 
         self.malformed_calls = 0;
+        self.tool_calls_turn += batch.len();
+        self.nudges = 0;
         for (id, name, update) in batch {
+            self.memory
+                .lock()
+                .unwrap()
+                .record(true, &format!("[called tool {name}]"));
             self.pending.insert(id.into(), (name.into(), self.scene));
             events
                 .emit(self.scene.event(ctx, &mut self.seq, id.into(), update?))
@@ -615,6 +841,7 @@ impl Session {
                 if let Some(text) = part["text"].as_str()
                     && let Destination::Brain(events) = destination
                 {
+                    self.model_buf.push_str(text);
                     events.emit(BrainEvent::TextDelta(text.into())).await?;
                 }
             }
@@ -625,6 +852,9 @@ impl Session {
                 self.echo.interrupted();
                 if let Destination::Brain(events) = destination {
                     self.interrupted = true;
+                    self.user_buf.clear();
+                    self.model_buf.clear();
+                    self.tool_calls_turn = 0;
                     self.pending.clear();
                     self.deferred_tools.clear();
                     invalidated = true;
@@ -653,7 +883,16 @@ impl Session {
             self.finish_utterance(events).await?;
         }
         if let Destination::Brain(events) = destination {
+            if let Some(text) = content["inputTranscription"]["text"].as_str()
+                && !text.is_empty()
+                && self.echo.allows_activity()
+            {
+                self.user_spoke = true;
+                self.user_buf.push_str(text);
+                events.emit(BrainEvent::UserText(text.into())).await?;
+            }
             if let Some(text) = content["outputTranscription"]["text"].as_str() {
+                self.model_buf.push_str(text);
                 events.emit(BrainEvent::TextDelta(text.into())).await?;
             }
             if let Some(ids) = value["toolCallCancellation"]["ids"].as_array() {
@@ -672,7 +911,27 @@ impl Session {
             // An interrupted turn still gets a turnComplete. Its replacement
             // has already started sending PCM on this socket.
             if content["turnComplete"] == true && !std::mem::take(&mut self.interrupted) {
-                events.emit(BrainEvent::Finished).await?;
+                // Commit the turn to shared memory before anything else, so
+                // the next socket (next utterance, mic toggle, reconnect)
+                // still knows the task.
+                {
+                    let mut memory = self.memory.lock().unwrap();
+                    memory.record(false, &self.user_buf);
+                    memory.record(true, &self.model_buf);
+                }
+                let promised = promises_action(&self.model_buf);
+                self.user_buf.clear();
+                self.model_buf.clear();
+                // Announced-but-did-nothing turn: keep the socket open and
+                // make the model actually call a tool instead of ending
+                // the turn on a promise (the observed Excel failure).
+                if self.user_spoke && self.tool_calls_turn == 0 && promised && self.nudges < 2 {
+                    self.nudge_pending = true;
+                } else {
+                    events.emit(BrainEvent::Finished).await?;
+                }
+                self.tool_calls_turn = 0;
+                self.user_spoke = false;
             }
         }
         Ok(invalidated)
@@ -721,5 +980,79 @@ mod tests {
                 "{data}"
             );
         }
+    }
+
+    #[test]
+    fn brain_setup_declares_blocking_tools_with_json_schema_and_resumption() {
+        let profile = ProfileConfig {
+            adapter: "gemini-live".into(),
+            model: Some("fixture".into()),
+            endpoint: Some("wss://generativelanguage.googleapis.com".into()),
+            api_key_env: None,
+            thinking: None,
+            reasoning_effort: None,
+            allow_custom_endpoint_with_key: false,
+        };
+        let live = Live::new(&profile, Some("fixture")).unwrap();
+        let setup = live.setup_message(true, Some("handle-1"));
+        let setup = &setup["setup"];
+        assert_eq!(setup["sessionResumption"]["handle"], "handle-1");
+        assert!(setup["contextWindowCompression"]["slidingWindow"].is_object());
+        let declarations = setup["tools"][0]["functionDeclarations"]
+            .as_array()
+            .unwrap();
+        assert!(declarations.len() >= 10);
+        for declaration in declarations {
+            assert_eq!(declaration["behavior"], "BLOCKING", "{declaration}");
+            assert!(
+                declaration.get("parameters").is_none(),
+                "JSON Schema must not ride in the OpenAPI parameters field: {declaration}"
+            );
+            assert_eq!(
+                declaration["parametersJsonSchema"]["type"], "object",
+                "{declaration}"
+            );
+        }
+        let names: Vec<_> = declarations
+            .iter()
+            .filter_map(|d| d["name"].as_str())
+            .collect();
+        for required in ["click", "text", "key", "semantic_action", "inspect"] {
+            assert!(names.contains(&required), "{names:?}");
+        }
+        // Speech-only sessions get no tools and no resumption.
+        let speech = live.setup_message(false, None);
+        assert!(speech["setup"].get("tools").is_none());
+        assert!(speech["setup"].get("sessionResumption").is_none());
+    }
+
+    #[test]
+    fn promise_detection_catches_announced_action_not_questions() {
+        assert!(promises_action(
+            "سأقوم بتجهيز الأعمدة الأساسية لحركة الصندوق في ملف الإكسيل."
+        ));
+        assert!(promises_action("ممتاز، سأقوم بإعداد مصنف Excel لك"));
+        assert!(promises_action(
+            "I will now open Excel and create the sheets."
+        ));
+        assert!(!promises_action("كيف يمكنني مساعدتك اليوم؟"));
+        assert!(!promises_action(
+            "تمام، برنامج الإكسيل مفتوح وجاهز. أقدر أساعدك في إيه؟"
+        ));
+        assert!(!promises_action("الملف فيه 12 شيت، واحد لكل شهر."));
+    }
+
+    #[test]
+    fn memory_merges_fragments_and_stays_bounded() {
+        let mut memory = Memory::default();
+        memory.record(false, "اعمل ملف حركات الصندوق");
+        memory.record(true, "سأقوم");
+        memory.record(true, "بتجهيز الأعمدة");
+        assert_eq!(memory.history.len(), 2);
+        assert_eq!(memory.history[1].1, "سأقوم بتجهيز الأعمدة");
+        for i in 0..100 {
+            memory.record(i % 2 == 0, &format!("turn {i}"));
+        }
+        assert!(memory.history.len() <= HISTORY_LIMIT);
     }
 }

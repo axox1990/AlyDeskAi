@@ -138,6 +138,7 @@ pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>
 pub(crate) struct Transcript {
     text: String,
     reply_open: bool,
+    user_open: bool,
 }
 
 /// Keep at most this many bytes of history; older lines are dropped from
@@ -150,6 +151,7 @@ impl Transcript {
         Self {
             text: welcome,
             reply_open: false,
+            user_open: false,
         }
     }
 
@@ -186,6 +188,19 @@ impl Transcript {
     pub(crate) fn user(&mut self, text: &str) -> String {
         let chunk = format!("{}إنت: {text}\n", self.line_start());
         self.reply_open = false;
+        self.user_open = false;
+        self.commit(chunk)
+    }
+
+    /// One streaming delta of Aly's own spoken words (input transcription).
+    pub(crate) fn user_delta(&mut self, delta: &str) -> String {
+        let chunk = if self.user_open {
+            delta.to_string()
+        } else {
+            self.user_open = true;
+            self.reply_open = false;
+            format!("{}إنت: {delta}", self.line_start())
+        };
         self.commit(chunk)
     }
 
@@ -195,6 +210,7 @@ impl Transcript {
             delta.to_string()
         } else {
             self.reply_open = true;
+            self.user_open = false;
             format!("{}موسى: {delta}", self.line_start())
         };
         self.commit(chunk)
@@ -203,10 +219,11 @@ impl Transcript {
     /// The current reply turn is over (state settled back to
     /// Ready/Listening/Paused, or a note/error/user line interrupts it).
     pub(crate) fn end_reply(&mut self) -> String {
-        if !self.reply_open {
+        if !self.reply_open && !self.user_open {
             return String::new();
         }
         self.reply_open = false;
+        self.user_open = false;
         let chunk = self.line_start().to_string();
         self.commit(chunk)
     }

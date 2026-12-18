@@ -348,6 +348,9 @@ impl Owner {
                 self.submit(envelope, update, reply.into(), false).await;
             }
             Control::Command(text, reply) => self.command(text, Some(reply)).await,
+            Control::SetMic(on, reply) => {
+                let _ = reply.send(self.set_mic(on).await);
+            }
         }
     }
 
@@ -446,6 +449,28 @@ impl Owner {
             // listening instead of doing nothing.
             self.listen();
             self.present().await?;
+        }
+        Ok(())
+    }
+
+    /// Mic toggle: stop/start capture only. The dialogue and its memory
+    /// survive; pause/stop remain the deliberate hard stops.
+    async fn set_mic(&mut self, on: bool) -> Result<(), ControlError> {
+        if on {
+            if matches!(self.status.state, Paused | Editing) {
+                return self.resume().await;
+            }
+            if self.speech.is_none() && self.status.state != Terminated {
+                self.listen();
+                self.present().await?;
+            }
+        } else {
+            self.speech = None;
+            self.partial(String::new());
+            if self.status.state == Listening {
+                self.status.state = Ready;
+                self.present().await?;
+            }
         }
         Ok(())
     }

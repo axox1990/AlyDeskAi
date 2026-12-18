@@ -180,6 +180,8 @@ pub enum SessionEvent {
     MicLevel(u8),
     /// Live speech transcript fragment (or a hearing indicator).
     Partial(String),
+    /// Transcription of the owner's own spoken words.
+    UserText(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +258,8 @@ enum Control {
     BeginEdit(Reply<()>),
     Resume(Reply<()>),
     Pause(Reply<()>),
+    /// Mic mute/unmute only: must not retire the conversation.
+    SetMic(bool, Reply<()>),
 }
 
 enum Request {
@@ -400,6 +404,12 @@ impl ControlHandle {
     /// can resume locally; nothing remote can undo this pause.
     pub async fn pause(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Pause).await
+    }
+
+    /// Mute/unmute the microphone without pausing or forgetting the
+    /// conversation (unlike pause, which is a deliberate stop).
+    pub async fn set_mic(&self, on: bool) -> Result<(), ControlError> {
+        ask(&self.controls, move |reply| Control::SetMic(on, reply)).await
     }
 
     pub async fn stop(&self) -> Result<(), ControlError> {
