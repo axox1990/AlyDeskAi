@@ -430,9 +430,10 @@ pub fn remembered() -> Option<Session> {
     let home = std::env::home_dir()?;
     for dir in [".config/musadesk/session", ".config/deskdive/session"] {
         if let Ok(text) = std::fs::read_to_string(home.join(dir))
-            && let Ok(session) = text.parse() {
-                return Some(session);
-            }
+            && let Ok(session) = text.parse()
+        {
+            return Some(session);
+        }
     }
     None
 }

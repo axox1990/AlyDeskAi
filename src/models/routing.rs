@@ -321,9 +321,10 @@ fn secret(variable: &str) -> Option<Secret> {
             // MusaDesk config dir, with legacy DeskDive dir as fallback.
             for dir in [".config/musadesk/env", ".config/deskdive/env"] {
                 if let Ok(source) = fs::read_to_string(home.join(dir))
-                    && let Some(value) = file_value(&source, variable) {
-                        return Some(value);
-                    }
+                    && let Some(value) = file_value(&source, variable)
+                {
+                    return Some(value);
+                }
             }
             None
         })
