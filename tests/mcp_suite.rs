@@ -281,17 +281,25 @@ fn assert_blocked(response: &Value, state: &str) {
 }
 
 #[tokio::test]
-async fn physical_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot_resume() {
+async fn deliberate_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot_resume() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
     let mut client = Client::start(&control);
     let acted = client.act_text("example").await;
     assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
+    // Normal physical use never pauses a session.
     io.physical(InputKind::Button {
         button: musadesk::desktop::MouseButton::Left,
         pressed: true,
         on_overlay: false,
     });
+    let status = client.call("session_status", json!({})).await;
+    assert_ne!(
+        status["result"]["structuredContent"]["state"], "paused",
+        "physical click must not pause"
+    );
+    // The deliberate local pause does, and MCP cannot undo it.
+    control.pause().await.unwrap();
 
     let act = client
         .call("desktop_act", json!({"action":{"text":"example"}}))
@@ -312,7 +320,7 @@ async fn physical_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot_r
     assert_blocked(&act, "terminated");
     let observe = client.call("desktop_observe", json!({})).await;
     assert_blocked(&observe, "terminated");
-    // No MCP tool can undo the physical stop.
+    // No MCP tool can undo the deliberate local stop.
     let resume = client.call("session_resume", json!({})).await;
     assert_eq!(resume["error"]["code"], -32602);
     let status = client.call("session_status", json!({})).await;

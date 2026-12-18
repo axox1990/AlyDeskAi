@@ -215,7 +215,7 @@ async fn native_focus_and_paste_bypass_motor_and_use_the_source_observation() {
 }
 
 /// A desktop that can be captured but not driven, such as native Wayland for
-/// now, has no physical-takeover monitoring and no HUD. Nothing may reach the
+/// now, has no physical-input monitoring and no HUD. Nothing may reach the
 /// desktop from it: not input, and not the launchers behind semantic actions.
 #[tokio::test]
 async fn a_capture_only_desktop_can_be_watched_but_never_driven() {
@@ -361,9 +361,10 @@ async fn until_logged(io: &Harness, entry: &str) {
 }
 
 #[tokio::test]
-async fn mouse_movement_and_scroll_never_pause_but_a_deliberate_press_does() {
+async fn normal_physical_use_never_pauses_only_deliberate_stop_does() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
+    let mut events = control.events().await.unwrap();
     submit(
         &control,
         Update::Ready(Action::Circle {
@@ -386,18 +387,37 @@ async fn mouse_movement_and_scroll_never_pause_but_a_deliberate_press_does() {
         at: Instant::now(),
         kind: InputKind::Motion { dx: 300., dy: 300. },
     });
-    // Ordinary movement (however large) and scrolling never interrupt,
-    // including hovering over the floating GUI while it expands.
+    // Normal use NEVER pauses (Aly's rule): movement, scrolling, a
+    // click outside our windows (e.g. focusing Excel), typing in the
+    // panel or in Excel, Enter — none of it interrupts a running task.
     io.physical(InputKind::Motion { dx: 600., dy: 400. });
     io.physical(InputKind::Scroll { delta: 3 });
-    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
-    // A deliberate press outside our own windows still takes over.
     io.physical(InputKind::Button {
         button: MouseButton::Left,
         pressed: true,
         on_overlay: false,
     });
+    io.physical(InputKind::Button {
+        button: MouseButton::Left,
+        pressed: true,
+        on_overlay: true,
+    });
+    io.physical(key("a"));
+    io.physical(key("Enter"));
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    assert!(!io.tokens.lock().unwrap()[0].is_cancelled());
+    // The deliberate Stop/pause still stops, and the panel is told why.
+    control.pause().await.unwrap();
     let paused = until_state(&control, SessionState::Paused).await;
+    let mut note = None;
+    while let Ok(event) = events.try_recv() {
+        if let SessionEvent::Note(text) = event {
+            note = Some(text);
+        }
+    }
+    let note = note.expect("pause must emit an Arabic note");
+    assert!(note.contains("⏸ وقفت"), "{note}");
+    assert!(note.contains("استئناف"), "{note}");
     assert!(paused.generation_id > before.generation_id);
     assert!(paused.scene_revision > before.scene_revision);
     assert!(io.tokens.lock().unwrap()[0].is_cancelled());
@@ -436,6 +456,10 @@ async fn double_escape_ignores_synthetic_keys_and_escapes_outside_the_window() {
     assert_eq!(control.status().await.unwrap().state, SessionState::Ready);
     io.physical(key("Escape"));
     until_state(&control, SessionState::Terminated).await;
+    assert!(matches!(
+        events.try_recv(),
+        Ok(SessionEvent::Note(note)) if note.contains("⛔") && note.contains("Escape مرتين")
+    ));
     assert!(matches!(
         events.try_recv(),
         Ok(SessionEvent::State(SessionState::Terminated))
@@ -500,7 +524,10 @@ async fn begin_edit_releases_before_focus_and_locks_execution_until_submit_or_re
     io.hud.push(OverlayEvent::ResumeClicked);
     until_state(&control, SessionState::Ready).await;
     submit(&control, Update::Begin(Kind::Action)).await.unwrap();
+    // Typing physically never pauses; only the deliberate pause does.
     io.physical(key("a"));
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    control.pause().await.unwrap();
     until_state(&control, SessionState::Paused).await;
 }
 
@@ -612,7 +639,7 @@ async fn timeout_does_not_execute_and_late_confirmation_cannot_revive_review() {
 }
 
 #[tokio::test]
-async fn cancellation_paths_discard_reviews_including_clicks_outside_the_hud() {
+async fn cancellation_paths_discard_reviews_but_normal_use_does_not() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
     for event in 0..5 {
@@ -620,11 +647,21 @@ async fn cancellation_paths_discard_reviews_including_clicks_outside_the_hud() {
         match event {
             0 => control.cancel_review(id).await.unwrap(),
             1 => io.hud.push(OverlayEvent::CancelClicked(id)),
-            2 => io.physical(InputKind::Button {
-                button: MouseButton::Left,
-                pressed: true,
-                on_overlay: false,
-            }),
+            2 => {
+                // Clicking outside (e.g. focusing Excel) and typing never
+                // discard a review; cancel it deliberately instead.
+                io.physical(InputKind::Button {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    on_overlay: false,
+                });
+                io.physical(key("a"));
+                assert_eq!(
+                    control.status().await.unwrap().state,
+                    SessionState::Reviewing
+                );
+                control.cancel_review(id).await.unwrap();
+            }
             3 => {
                 // Scrolling/moving while reading the prompt must not
                 // discard the review; cancel it deliberately instead.
@@ -863,26 +900,22 @@ async fn timed_trajectory_applies_button_edges_and_scroll_once_at_capture_offset
 }
 
 #[tokio::test(start_paused = true)]
-async fn physical_takeover_drops_remaining_motor_rows_during_held_drag() {
+async fn physical_input_during_held_drag_never_pauses_the_motor() {
     let (io, control, pending) = trajectory().await;
+    // Clicking/typing elsewhere while a drag is held is normal use.
     io.physical(InputKind::Button {
         button: MouseButton::Left,
         pressed: true,
         on_overlay: false,
     });
-    until_state(&control, SessionState::Paused).await;
-    assert!(pending.await.unwrap().is_err());
-    assert!(io.trace.lock().unwrap().contains(&"release"));
-    assert!(
-        io.tokens
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|token| token.is_cancelled())
-    );
-    tokio::time::advance(Duration::from_secs(4)).await;
-    assert_eq!(io.applied.lock().unwrap().len(), 2);
-    assert!(!io.trace.lock().unwrap().contains(&"verify"));
+    io.physical(key("a"));
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert!(matches!(
+        pending.await.unwrap().unwrap(),
+        ResultMsg::Verified(_)
+    ));
+    assert_eq!(io.applied.lock().unwrap().len(), 5);
 }
 
 async fn until_inputs(io: &Harness, count: usize) {
@@ -1183,6 +1216,9 @@ async fn new_command_fences_old_brain_and_tool_result_returns_to_active_stream()
     events.unbounded_send(BrainEvent::Audio(vec![42])).unwrap();
     until_logged(&io, "play").await;
     io.physical(key("Space"));
+    assert_ne!(control.status().await.unwrap().state, SessionState::Paused);
+    assert!(!ctx.cancellation_token.is_cancelled());
+    control.pause().await.unwrap();
     until_state(&control, SessionState::Paused).await;
     assert!(ctx.cancellation_token.is_cancelled());
 }
@@ -1316,6 +1352,9 @@ async fn brain_barge_in_keeps_both_halves_of_the_utterance_on_one_dialogue() {
     ));
     assert!(io.applied.lock().unwrap().is_empty());
     io.physical(key("Key"));
+    assert_ne!(control.status().await.unwrap().state, SessionState::Paused);
+    assert!(!ctx.cancellation_token.is_cancelled());
+    control.pause().await.unwrap();
     until_state(&control, SessionState::Paused).await;
     assert!(ctx.cancellation_token.is_cancelled());
     assert!(io.speech_tokens.lock().unwrap()[0].is_cancelled());
@@ -1617,8 +1656,8 @@ async fn with_stalled_audio(
 }
 
 #[tokio::test(start_paused = true)]
-async fn physical_input_during_local_speech_cleanup_still_takes_over() {
-    // Movement/scroll are excluded on purpose: they never take over.
+async fn physical_input_during_local_speech_cleanup_never_pauses() {
+    // Normal physical use never pauses, even mid speech cleanup.
     for kind in [
         key("Key"),
         InputKind::Button {
@@ -1641,7 +1680,10 @@ async fn physical_input_during_local_speech_cleanup_still_takes_over() {
         until_logged(&io, "flushing").await;
         tokio::time::advance(Duration::from_millis(50)).await;
         io.physical(kind);
-        assert_eq!(control.status().await.unwrap().state, SessionState::Paused);
+        assert_ne!(control.status().await.unwrap().state, SessionState::Paused);
+        // The deliberate pause still stops everything.
+        control.pause().await.unwrap();
+        until_state(&control, SessionState::Paused).await;
         assert!(
             io.brains.lock().unwrap()[0]
                 .0
@@ -1773,7 +1815,7 @@ async fn deadline_cancels_a_stalled_backend_and_releases_held_inputs() {
 }
 
 #[tokio::test]
-async fn keyboard_takeover_preempts_a_stalled_canvas_update() {
+async fn physical_key_never_preempts_but_deliberate_pause_does() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
     io.stall_canvas.store(true, Ordering::Relaxed);
@@ -1790,6 +1832,8 @@ async fn keyboard_takeover_preempts_a_stalled_canvas_update() {
     });
     until_logged(&io, "canvas").await;
     io.physical(key("a"));
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    control.pause().await.unwrap();
     until_state(&control, SessionState::Paused).await;
     assert!(draw.await.unwrap().is_err());
     assert!(io.scenes.lock().unwrap().last().unwrap().shapes.is_empty());

@@ -813,6 +813,14 @@ async fn aggregate_cancellation_is_not_a_live_interruption_even_with_the_same_re
         }),
     )
     .await;
+    // The pause is explained in Arabic before the state event.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        SessionEvent::Note(note) if note.contains("⏸ وقفت")
+    ));
     assert!(matches!(
         timeout(Duration::from_secs(2), events.recv())
             .await

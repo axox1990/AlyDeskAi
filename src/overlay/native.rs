@@ -140,12 +140,19 @@ impl Events {
         Box::pin(futures::stream::unfold(
             self.0.subscribe(),
             |mut rx| async move {
-                let item = match rx.recv().await {
-                    Ok(value) => value.map_err(OverlayError::Backend),
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                    Err(error) => Err(OverlayError::Backend(error.to_string())),
-                };
-                Some((item, rx))
+                loop {
+                    let item = match rx.recv().await {
+                        Ok(value) => value.map_err(OverlayError::Backend),
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            crate::diag::log(&format!(
+                                "hud_stream_lagged_resync skipped={skipped}"
+                            ));
+                            continue;
+                        }
+                    };
+                    return Some((item, rx));
+                }
             },
         ))
     }

@@ -247,11 +247,11 @@ impl Owner {
         if self.status.review_id != Some(id) {
             return Err(ControlError::InvalidRequest("No matching review".into()));
         }
-        self.interrupt(Paused).await
+        self.interrupt(Paused, "review_cancelled").await
     }
 
     async fn refuse_withdrawn(&mut self, reply: Destination) {
-        let _ = self.interrupt(Paused).await;
+        let _ = self.interrupt(Paused, "review_withdrawn").await;
         self.respond(
             reply,
             Ok(ResultMsg::Failed(
@@ -360,7 +360,7 @@ impl Owner {
         }
         let PendingKind::Update(update) = pending.kind else {
             // Observe reviews never reach recheck; fail closed if one does.
-            let _ = self.interrupt(Paused).await;
+            let _ = self.interrupt(Paused, "review_desync").await;
             self.respond(
                 reply,
                 Err(ControlError::InvalidRequest("No matching review".into())),
@@ -391,7 +391,7 @@ impl Owner {
             Ok(_) => Ok(ResultMsg::Failed("Review expired".into())),
             Err(err) => Err(err),
         };
-        let _ = self.interrupt(Paused).await;
+        let _ = self.interrupt(Paused, "review_failed").await;
         self.respond(reply, result);
     }
 }

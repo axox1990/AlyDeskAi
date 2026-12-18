@@ -116,7 +116,6 @@ pub(super) struct Owner {
     models: ModelBundle,
     shapes: Vec<OverlayShape>,
     last_escape: Option<Instant>,
-    takeover_until: Option<Instant>,
     repeats: gate::RepeatGuard,
     /// Rolling text typed in this generation, so the gate can judge
     /// type-then-Enter and commands split across actions as one act.
@@ -172,7 +171,6 @@ impl Owner {
             models,
             shapes: Vec::new(),
             last_escape: None,
-            takeover_until: None,
             repeats: gate::RepeatGuard::default(),
             typed_buffer: String::new(),
             typed_at: None,
@@ -228,11 +226,19 @@ impl Owner {
                     if self.pending.as_ref().is_some_and(|pending| pending.remote) {
                         self.expire_remote_review().await;
                     } else {
-                        self.pause_with_error(if has_pending {
-                            "Confirmation expired. The action was cancelled.".into()
-                        } else {
-                            ModelError::DeadlineExceeded.to_string()
-                        }).await;
+                        self.pause_with_error(
+                            if has_pending {
+                                "Confirmation expired. The action was cancelled.".into()
+                            } else {
+                                ModelError::DeadlineExceeded.to_string()
+                            },
+                            if has_pending {
+                                "confirmation_expired"
+                            } else {
+                                "model_deadline"
+                            },
+                        )
+                        .await;
                     }
                 }
                 _ = async { tokio::time::sleep_until(watchdog.unwrap()).await }, if watchdog.is_some() => {
@@ -253,15 +259,39 @@ impl Owner {
                 }
                 Some(input) = inputs.next() => match input {
                     Ok(event) => self.input(event).await,
-                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                    // A lagged broadcast receiver only lost some physical
+                    // events; resync and keep the session. Only a real
+                    // hook/stream death is fatal.
+                    Err(error) if error.to_string().contains("lagged") => {
+                        crate::diag::log(&format!(
+                            "owner_input_stream_lagged_resync error={error}"
+                        ));
+                    }
+                    Err(error) => {
+                        crate::diag::log(&format!(
+                            "owner_input_stream_error error={error}"
+                        ));
+                        let _ = self.interrupt(Terminated, "input_stream_error").await;
+                    }
                 },
                 Some(event) = hud.next() => match event {
                     Ok(event) => self.overlay_event(event).await,
-                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                    Err(error) if error.to_string().contains("lagged") => {
+                        crate::diag::log(&format!(
+                            "owner_hud_stream_lagged_resync error={error}"
+                        ));
+                    }
+                    Err(error) => {
+                        crate::diag::log(&format!("owner_hud_stream_error error={error}"));
+                        let _ = self.interrupt(Terminated, "hud_stream_error").await;
+                    }
                 },
                 control = controls.recv() => match control {
                     Some(control) => self.control(control).await,
-                    None => break,
+                    None => {
+                        crate::diag::log("owner_loop_break reason=controls_closed");
+                        break;
+                    }
                 },
                 work = next_work(
                     &mut self.dialogue,
@@ -274,7 +304,7 @@ impl Owner {
                     TurnWork::Playback(result) => {
                         self.playback = None;
                         if let Err(error) = result {
-                            self.pause_with_error(error).await;
+                            self.pause_with_error(error, "playback_error").await;
                         } else {
                             self.start_playback();
                         }
@@ -325,12 +355,15 @@ impl Owner {
                             (work, Completion::Observed(reply, result))
                         }));
                     }
-                    None => break,
+                    None => {
+                        crate::diag::log("owner_loop_break reason=requests_closed");
+                        break;
+                    }
                 },
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
             }
         }
-        let _ = self.interrupt(Terminated).await;
+        let _ = self.interrupt(Terminated, "owner_loop_ended").await;
     }
 
     async fn control(&mut self, control: Control) {
@@ -346,7 +379,7 @@ impl Owner {
                 let _ = reply.send(Ok(self.events.subscribe()));
             }
             Control::Stop(reply) => {
-                let _ = reply.send(self.interrupt(Terminated).await);
+                let _ = reply.send(self.interrupt(Terminated, "control_stop").await);
             }
             Control::BeginEdit(reply) => {
                 let _ = reply.send(self.begin_edit().await);
@@ -358,7 +391,7 @@ impl Owner {
                 let result = if self.status.state == Terminated {
                     Ok(())
                 } else {
-                    self.interrupt(Paused).await
+                    self.interrupt(Paused, "control_pause").await
                 };
                 let _ = reply.send(result);
             }
@@ -375,14 +408,14 @@ impl Owner {
     async fn overlay_event(&mut self, event: OverlayEvent) {
         match event {
             OverlayEvent::StopClicked => {
-                let _ = self.interrupt(Terminated).await;
+                let _ = self.interrupt(Terminated, "hud_stop_clicked").await;
             }
             OverlayEvent::BeginEdit => {
                 let _ = self.begin_edit().await;
             }
             OverlayEvent::CancelEdit => {
                 if self.status.state == Editing {
-                    let _ = self.interrupt(Paused).await;
+                    let _ = self.interrupt(Paused, "hud_cancel_edit").await;
                 }
             }
             OverlayEvent::ResumeClicked => {
@@ -408,41 +441,28 @@ impl Owner {
         if event.source == InputSource::Synthetic {
             return;
         }
-        // Physical events can queue while a local speech interruption drains.
-        let running = self.status.state == Running
-            || (self.status.state == Listening
-                && self.takeover_until.is_some_and(|until| event.at <= until));
-        let takeover = match event.kind {
-            InputKind::Key { key, pressed: true }
-                if key.eq_ignore_ascii_case("Escape") || key.eq_ignore_ascii_case("Esc") =>
-            {
-                if self
-                    .last_escape
-                    .replace(event.at)
-                    .and_then(|last| event.at.checked_duration_since(last))
-                    .is_some_and(|gap| gap <= self.config.double_escape_window)
-                {
-                    self.last_escape = None;
-                    let _ = self.interrupt(Terminated).await;
-                    return;
-                }
-                self.status.state == Reviewing
-            }
-            InputKind::Key { pressed, .. } => pressed,
-            // Plain mouse movement and scrolling never interrupt: the
-            // owner must be able to move/hover (including over the
-            // floating GUI, which expands on hover) while work runs.
-            // Only a deliberate press outside our own windows, the
-            // double-Escape, or a local Stop button takes over.
-            InputKind::Motion { .. } | InputKind::Scroll { .. } => false,
-            InputKind::Button {
-                pressed,
-                on_overlay,
-                ..
-            } => pressed && !on_overlay,
+        // Normal use NEVER pauses a running task (Aly's explicit rule):
+        // physical keys, mouse buttons anywhere (panel, Excel, anywhere),
+        // motion and scroll are all ignored here. The only physical
+        // stops are deliberate: double-Escape terminates, and a single
+        // Escape while a confirmation is Reviewing cancels that review.
+        // The GUI Stop button is the other deliberate stop.
+        let InputKind::Key { key, pressed: true } = &event.kind else {
+            return;
         };
-        if takeover && (running || self.status.state == Reviewing) {
-            let _ = self.interrupt(Paused).await;
+        if !(key.eq_ignore_ascii_case("Escape") || key.eq_ignore_ascii_case("Esc")) {
+            return;
+        }
+        if self
+            .last_escape
+            .replace(event.at)
+            .and_then(|last| event.at.checked_duration_since(last))
+            .is_some_and(|gap| gap <= self.config.double_escape_window)
+        {
+            self.last_escape = None;
+            let _ = self.interrupt(Terminated, "double_escape").await;
+        } else if self.status.state == Reviewing {
+            let _ = self.interrupt(Paused, "escape_during_review").await;
         }
     }
 
@@ -450,7 +470,7 @@ impl Owner {
         if self.status.state == Terminated {
             return Err(ControlError::Blocked(Terminated));
         }
-        self.interrupt(Editing).await
+        self.interrupt(Editing, "begin_edit").await
     }
 
     async fn resume(&mut self) -> Result<(), ControlError> {
@@ -504,7 +524,6 @@ impl Owner {
         self.instant_turn = false;
         self.instant_owner_typed = false;
         self.audio_queue.clear();
-        self.takeover_until = None;
         self.token.cancel();
         self.dialogue = None;
         self.speech = None;
@@ -520,19 +539,47 @@ impl Owner {
         let _ = self.events.send(SessionEvent::Error(error.to_string()));
     }
 
-    async fn pause_with_error(&mut self, error: impl std::fmt::Display) {
+    async fn pause_with_error(&mut self, error: impl std::fmt::Display, reason: &'static str) {
         self.report_error(error);
-        let _ = self.interrupt(Paused).await;
+        let _ = self.interrupt(Paused, reason).await;
     }
 
-    async fn interrupt(&mut self, state: SessionState) -> Result<(), ControlError> {
-        // A physical takeover, stop or edit revokes remembered approvals:
+    async fn interrupt(
+        &mut self,
+        state: SessionState,
+        reason: &'static str,
+    ) -> Result<(), ControlError> {
+        let from = self.status.state;
+        crate::diag::log(&format!(
+            "owner_interrupt from={from:?} to={state:?} reason={reason}"
+        ));
+        // The panel must SAY it paused/terminated and why, and how to
+        // continue. Error pauses already carry the error note via
+        // report_error, so only non-error reasons add this note; the
+        // reason is still in the log either way.
+        if matches!(state, Paused | Terminated)
+            && from != state
+            && !matches!(
+                reason,
+                "confirmation_expired"
+                    | "model_deadline"
+                    | "playback_error"
+                    | "prompt_error"
+                    | "proposed_error"
+                    | "present_error"
+                    | "brain_error"
+            )
+        {
+            let _ = self
+                .events
+                .send(SessionEvent::Note(pause_note_ar(state, reason)));
+        }
+        // A deliberate stop, pause or edit revokes remembered approvals:
         // the owner taking the desktop back must not leave standing consent
         // behind for the next agent turn.
         if matches!(state, Paused | Terminated | Editing) {
             self.approved.clear();
         }
-        let leaving_running = self.status.state == Running && state == Listening;
         self.overlay.invalidate_feedback(self.status.generation_id);
         self.retire_generation();
         self.status.scene_revision += 1;
@@ -604,9 +651,6 @@ impl Owner {
                 .await
                 .inspect_err(|error| self.report_error(error))?;
         }
-        if leaving_running {
-            self.takeover_until = Some(Instant::now());
-        }
         released?;
         flushed?;
         Ok(())
@@ -668,7 +712,7 @@ impl Owner {
                     }
                 }
                 if let Err(error) = &result {
-                    self.pause_with_error(error).await;
+                    self.pause_with_error(error, "prompt_error").await;
                 }
                 let result = result.map(|input| self.open_brain(input));
                 if let Some(reply) = reply {
@@ -677,7 +721,7 @@ impl Owner {
             }
             Completion::Proposed(reply, result) => {
                 if let Err(error) = &result {
-                    self.pause_with_error(error).await;
+                    self.pause_with_error(error, "proposed_error").await;
                 }
                 self.respond(
                     reply,
@@ -887,7 +931,12 @@ impl Owner {
             } else {
                 Terminated
             };
-            let result = self.interrupt(state).await.map(|_| self.ack());
+            let reason = if state == Paused {
+                "model_cancelled"
+            } else {
+                "model_stop"
+            };
+            let result = self.interrupt(state, reason).await.map(|_| self.ack());
             self.respond(reply, result);
             return;
         }
@@ -1063,5 +1112,34 @@ impl Owner {
             .await;
             (work, Completion::Annotated(reply, result, receipt))
         }));
+    }
+}
+
+/// Arabic panel note for a pause/termination: what happened, why, and
+/// how Aly continues. Error pauses use the error note instead.
+fn pause_note_ar(state: SessionState, reason: &str) -> String {
+    let why = match reason {
+        "control_pause" | "hud_stop_clicked" => "دست زر الإيقاف",
+        "control_stop" => "اتطلب إيقاف الجلسة",
+        "double_escape" => "دست Escape مرتين",
+        "escape_during_review" => "دست Escape وانت بتراجع خطوة محتاجة تأكيد، فاتلغت الخطوة",
+        "hud_cancel_edit" => "لغيت التعديل من اللوحة",
+        "review_cancelled" => "لغيت خطوة التأكيد",
+        "review_withdrawn" => "النموذج سحب خطوة التأكيد قبل ما تأكدها",
+        "review_failed" => "خطوة التأكيد ما كملتش (الهدف اتغير أو الوقت خلص)",
+        "review_desync" => "حصل لخبطة في حالة التأكيد، فما نفذتش حاجة",
+        "model_cancelled" => "النموذج لغى المهمة",
+        "model_stop" => "النموذج طلب إيقاف الجلسة",
+        "input_stream_error" => "مراقبة الكيبورد والماوس وقعت",
+        "hud_stream_error" => "واجهة الإيقاف/التأكيد وقعت",
+        "owner_loop_ended" => "حلقة التحكم قفلت",
+        _ => "حصل إيقاف مقصود",
+    };
+    if state == Terminated {
+        format!("⛔ الجلسة انتهت: {why}. اقفل اللوحة وشغّل موسى من جديد عشان تبدأ جلسة جديدة.")
+    } else {
+        format!(
+            "⏸ وقفت: {why}. دوس ▶ استئناف أو اكتب أمر جديد عشان أكمل —              استخدامك العادي للجهاز (كيبورد وماوس وإكسل) مش هيوقفني تاني."
+        )
     }
 }

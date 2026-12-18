@@ -195,7 +195,7 @@ impl Transcript {
             return Err(ModelError::Cancelled);
         }
         if self.generation != Some(generation) {
-            // A takeover invalidates unanswered tools. Never replay half a tool exchange.
+            // An interruption invalidates unanswered tools. Never replay half a tool exchange.
             self.messages.truncate(self.completed);
             // A merged Anthropic prompt can share the last completed tool-result
             // message. Drop only the abandoned turn's text and image blocks.

@@ -80,10 +80,12 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
   password managers, and banking are blocked by default: screenshots of a
   blocked foreground window are withheld and typing into terminals is
   refused.
-- Plain mouse movement and scrolling never interrupt work. A deliberate
-  stop does: the floating GUI/HUD Stop button, double-Escape, or pressing a
-  mouse button / key outside MusaDesk's own windows. No MCP or relay
-  client can undo a local stop/pause.
+- Normal use never interrupts work: typing, clicking anywhere (including
+  in Excel), mouse movement and scrolling are all fine while a task runs.
+  Only a deliberate stop does: the floating GUI/HUD Stop button or
+  double-Escape (a single Escape cancels a pending confirmation). The
+  panel always says why it paused. No MCP or relay client can undo a
+  local stop/pause.
 - Remote (relay) actions are confirm-all by default: each screenshot and
   action waits for your HUD confirmation naming the foreground app.
 

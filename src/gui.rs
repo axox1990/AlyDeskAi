@@ -126,7 +126,7 @@ pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>
         crate::diag::log_path_display()
     ));
     text.push_str(
-        "⏹ إيقاف بيوقفني فورًا ويسيبك إنت المتحكم، و▶ استئناف بيرجعني أكمل.\n\
+        "⏹ إيقاف بيوقفني فورًا ويسيبك إنت المتحكم، و▶ استئناف بيرجعني أكمل. استخدامك العادي (كيبورد وماوس وإكسل) عمره ما هيوقفني وأنا شغال؛ الإيقاف المقصود بس هو زر إيقاف أو Escape مرتين.\n\
          أي خطوة حساسة هتظهر هنا وتستنى تأكيدك قبل ما تتنفذ.\n\
          تنبيه: أوامرك ولقطات الشاشة بتتبعت للنموذج المختار (Gemini) عشان ينفذ، \
          والتطبيقات المحظورة (الترمينال والبنوك ومدير كلمات السر) لقطاتها محجوبة.\n",
@@ -263,6 +263,9 @@ pub(crate) struct Panel {
     pub pinned: bool,
     pub review_pending: bool,
     pub input_has_text: bool,
+    /// Paused/Terminated: panel is force-expanded and held open so a
+    /// collapsed bubble can never hide a dead session.
+    pub attention_pending: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -299,7 +302,12 @@ impl Panel {
     /// The mouse has been outside for the grace period. Collapses unless
     /// something must keep the panel open. Returns whether it collapsed.
     pub(crate) fn leave_grace_elapsed(&mut self) -> bool {
-        if !self.expanded || self.pinned || self.review_pending || self.input_has_text {
+        if !self.expanded
+            || self.pinned
+            || self.review_pending
+            || self.attention_pending
+            || self.input_has_text
+        {
             return false;
         }
         self.expanded = false;
@@ -317,6 +325,19 @@ impl Panel {
 
     pub(crate) fn review_cleared(&mut self) {
         self.review_pending = false;
+    }
+
+    /// Session paused/terminated: force the panel open and hold it.
+    /// Returns whether `expanded` changed.
+    pub(crate) fn attention_started(&mut self) -> bool {
+        self.attention_pending = true;
+        let was = self.expanded;
+        self.expanded = true;
+        !was
+    }
+
+    pub(crate) fn attention_cleared(&mut self) {
+        self.attention_pending = false;
     }
 
     pub(crate) fn set_input_has_text(&mut self, has_text: bool) {
@@ -525,6 +546,17 @@ mod tests {
         p.set_input_has_text(true);
         assert!(!p.leave_grace_elapsed(), "typed text keeps it open");
         p.set_input_has_text(false);
+        assert!(p.leave_grace_elapsed());
+    }
+
+    #[test]
+    fn panel_attention_force_expands_and_holds_open() {
+        let mut p = Panel::new();
+        assert!(!p.expanded);
+        assert!(p.attention_started(), "pause/terminate forces it open");
+        assert!(p.expanded);
+        assert!(!p.leave_grace_elapsed(), "held open while paused/dead");
+        p.attention_cleared();
         assert!(p.leave_grace_elapsed());
     }
 

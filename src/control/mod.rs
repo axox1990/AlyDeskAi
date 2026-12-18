@@ -404,7 +404,7 @@ impl ControlHandle {
 
     /// Owner pressed Stop in a local UI: pause immediately, cancel any
     /// pending review/action and revoke remembered approvals, exactly
-    /// like a physical takeover. The session stays alive so the owner
+    /// immediately. The session stays alive so the owner
     /// can resume locally; nothing remote can undo this pause.
     pub async fn pause(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Pause).await

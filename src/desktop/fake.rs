@@ -217,10 +217,18 @@ impl Driver for FakeDesktop {
         Box::pin(stream::unfold(
             self.events.subscribe(),
             |mut rx| async move {
-                match rx.recv().await {
-                    Ok(event) => Some((Ok(event), rx)),
-                    Err(broadcast::error::RecvError::Closed) => None,
-                    Err(e) => Some((Err(DesktopError::Backend(e.to_string())), rx)),
+                loop {
+                    match rx.recv().await {
+                        Ok(event) => return Some((Ok(event), rx)),
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                        // Lagged only lost some events; resync, don't kill
+                        // the session.
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            crate::diag::log(&format!(
+                                "input_stream_lagged_resync skipped={skipped}"
+                            ));
+                        }
+                    }
                 }
             },
         ))

@@ -99,6 +99,7 @@ impl Brain for FallbackBrain {
         use tokio::sync::mpsc;
 
         let providers = self.providers.clone();
+        let cancellation = ctx.cancellation_token.clone();
         let (events_tx, events_rx) = mpsc::channel::<Result<BrainEvent, ModelError>>(64);
         // Inputs are buffered (bounded) so they can be replayed to a
         // fallback; the forwarder always sends to the current provider.
@@ -205,6 +206,19 @@ impl Brain for FallbackBrain {
                 match failure {
                     None => return,
                     Some(error) => {
+                        // Cancellation/deadline is the owner stopping us
+                        // (Stop button, double-Escape, pause), NOT a
+                        // provider failure: never switch providers or
+                        // replay the request after it.
+                        if matches!(error, ModelError::Cancelled | ModelError::DeadlineExceeded)
+                            || cancellation.is_cancelled()
+                        {
+                            crate::diag::log(&format!(
+                                "fallback_cancelled provider={label} error={error}"
+                            ));
+                            let _ = events_tx.send(Err(error)).await;
+                            return;
+                        }
                         let can_fallback = !emitted
                             && index + 1 < providers.len()
                             && replayable.load(std::sync::atomic::Ordering::Relaxed);
@@ -387,6 +401,74 @@ mod fallback_tests {
             "{events:?}"
         );
         assert!(events.iter().all(|e| e.is_ok()), "{events:?}");
+    }
+
+    struct Cancelled;
+    impl Brain for Cancelled {
+        fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
+            Box::pin(futures::stream::once(async { Err(ModelError::Cancelled) }))
+        }
+    }
+    struct Deadline;
+    impl Brain for Deadline {
+        fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
+            Box::pin(futures::stream::once(async {
+                Err(ModelError::DeadlineExceeded)
+            }))
+        }
+    }
+    /// Panics if opened: proves the fallback never switched to it.
+    struct NeverOpened;
+    impl Brain for NeverOpened {
+        fn open(&self, _: Ctx, _: Input<BrainInput>) -> Output<BrainEvent> {
+            panic!("fallback provider must not open after cancellation")
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_provider_never_switches_or_replays() {
+        for first in [
+            Arc::new(Cancelled) as Arc<dyn Brain>,
+            Arc::new(Deadline) as Arc<dyn Brain>,
+        ] {
+            let brain = FallbackBrain::new(vec![
+                ("Gemini".into(), first),
+                ("NVIDIA".into(), Arc::new(NeverOpened) as Arc<dyn Brain>),
+            ]);
+            let input =
+                futures::stream::iter(vec![BrainInput::Text("اعمل ورك بوك".into())]).boxed();
+            let events: Vec<_> = brain.open(ctx(), input).collect().await;
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert!(
+                matches!(
+                    events[0],
+                    Err(ModelError::Cancelled) | Err(ModelError::DeadlineExceeded)
+                ),
+                "{events:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_token_never_switches_even_on_provider_error() {
+        let brain = FallbackBrain::new(vec![
+            ("Gemini".into(), Arc::new(Failing) as Arc<dyn Brain>),
+            ("NVIDIA".into(), Arc::new(NeverOpened) as Arc<dyn Brain>),
+        ]);
+        let ctx = ctx();
+        ctx.cancellation_token.cancel();
+        let input = futures::stream::iter(vec![BrainInput::Text("x".into())]).boxed();
+        let events: Vec<_> = brain.open(ctx, input).collect().await;
+        assert!(
+            matches!(events.last(), Some(Err(ModelError::Unavailable(_)))),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Ok(BrainEvent::TextDelta(t)) if t.contains("بدّلت"))),
+            "{events:?}"
+        );
     }
 
     #[tokio::test]

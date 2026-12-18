@@ -10,7 +10,7 @@
 //!
 //! The top-level window and every child carry the `DeskDive.Pill` window
 //! property, so the desktop input hook treats clicks on the panel as
-//! on-overlay (no physical-takeover pause), and the top level is excluded
+//! on-overlay, and the top level is excluded
 //! from capture so the panel never appears in screenshots sent to the
 //! model.
 
@@ -85,7 +85,7 @@ use crate::control::{ControlHandle, SessionEvent, SessionState};
 
 const CLASS: PCWSTR = w!("MusaDesk.Gui");
 /// Same property the HUD pill carries; the input hook checks it (walking
-/// up parents) to tell panel clicks from physical takeover.
+/// up parents) to tell panel clicks apart.
 const PILL_PROPERTY: PCWSTR = w!("DeskDive.Pill");
 const WM_APP_UPDATE: u32 = WM_APP + 1;
 const TIMER_TICK: usize = 1;
@@ -197,11 +197,21 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
                             "GUI thread exited unexpectedly".to_string(),
                         ));
                     }
-                    Some(GuiAction::Quit) => return Ok(()),
+                    Some(GuiAction::Quit) => {
+                        crate::diag::log("gui_quit_received");
+                        return Ok(());
+                    }
                     Some(action) => {
-                        if matches!(action, GuiAction::Submit(_)) {
-                            // Event only, never the command text.
-                            crate::diag::log("gui_submit_received");
+                        // Event only, never the command text.
+                        match action {
+                            GuiAction::Submit(_) => {
+                                crate::diag::log("gui_submit_received")
+                            }
+                            GuiAction::Stop => crate::diag::log("gui_stop_received"),
+                            GuiAction::Resume => {
+                                crate::diag::log("gui_resume_received")
+                            }
+                            _ => {}
                         }
                         let control = control.clone();
                         let send_update = send_update.clone();
@@ -435,6 +445,9 @@ struct GuiState {
     review_id: Option<u64>,
     review_answered: bool,
     terminated_noted: bool,
+    /// Owner already sent an Arabic ⏸/⛔ note for this pause/termination;
+    /// don't add a second generic one on the State event.
+    pause_note_seen: bool,
     /// Bottom-right corner the bubble/panel grows from.
     anchor: POINT,
     scale: f32,
@@ -731,6 +744,7 @@ fn create_window(
         review_id: None,
         review_answered: false,
         terminated_noted: false,
+        pause_note_seen: false,
         anchor,
         scale: 1.0,
         outside_since: None,
@@ -1176,13 +1190,27 @@ fn handle_update(state: &mut GuiState, update: GuiUpdate) {
                 state.panel.review_cleared();
                 apply_mode(state, false);
             }
-            if next == SessionState::Terminated && !state.terminated_noted {
-                state.terminated_noted = true;
-                let chunk = state.transcript.note(
-                    "الجلسة انتهت (إيقاف أو دبل Esc). اقفل اللوحة وشغّل موسى من جديد \
-                     عشان تبدأ جلسة جديدة.",
-                );
-                append_transcript(state, &chunk);
+            if matches!(next, SessionState::Paused | SessionState::Terminated) {
+                // A collapsed bubble must never hide a dead session.
+                state.panel.attention_started();
+                apply_mode(state, false);
+                if !state.pause_note_seen {
+                    let chunk = state.transcript.note(if next == SessionState::Paused {
+                        "⏸ وقفت. دوس ▶ استئناف أو اكتب أمر جديد عشان أكمل."
+                    } else {
+                        "⛔ الجلسة انتهت (إيقاف أو دبل Esc). اقفل اللوحة وشغّل موسى \
+                         من جديد عشان تبدأ جلسة جديدة."
+                    });
+                    append_transcript(state, &chunk);
+                }
+                state.pause_note_seen = false;
+                if next == SessionState::Terminated {
+                    state.terminated_noted = true;
+                }
+            } else {
+                state.panel.attention_cleared();
+                state.pause_note_seen = false;
+                state.terminated_noted = false;
             }
             refresh_controls(state);
         }
@@ -1195,6 +1223,11 @@ fn handle_update(state: &mut GuiState, update: GuiUpdate) {
             append_transcript(state, &chunk);
         }
         GuiUpdate::Note(note) => {
+            if note.starts_with('⏸') || note.starts_with('⛔') {
+                state.pause_note_seen = true;
+                state.panel.attention_started();
+                apply_mode(state, false);
+            }
             let chunk = state.transcript.note(&note);
             append_transcript(state, &chunk);
         }

@@ -250,8 +250,8 @@ fn headless_mode(command: &Command) -> Result<bool, Error> {
 const HEADLESS_WARNING: &str = concat!(
     "WARNING: headless mode (--headless-i-understand-the-risk): no HUD and ",
     "no on-screen Stop/Confirm. If a display is connected, desktop capture ",
-    "and input remain active and actions can execute invisibly. Physical ",
-    "takeover and double-Escape still pause/stop locally; gated actions ",
+    "and input remain active and actions can execute invisibly. ",
+    "Double-Escape still stops locally; gated actions ",
     "fail closed without a local Confirm."
 );
 

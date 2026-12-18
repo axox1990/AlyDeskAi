@@ -336,7 +336,7 @@ impl Owner {
         if let Some(microphone) = &mut mic {
             microphone.onset = SpeechOnset::default();
         }
-        if let Err(error) = self.interrupt(Running).await {
+        if let Err(error) = self.interrupt(Running, "new_command").await {
             if let Some(reply) = reply {
                 let _ = reply.send(Err(error));
             }
@@ -489,7 +489,7 @@ impl Owner {
             brain.deferred.clear();
             brain.pending_feedback.clear();
             brain.finishing = false;
-            if self.interrupt(Running).await.is_ok() {
+            if self.interrupt(Running, "speech_duplex_turn").await.is_ok() {
                 brain.deadline = Instant::now() + self.config.model_timeout;
                 // Deliberately keeping this duplex stream for the new
                 // utterance: bind its updates to exactly this generation.
@@ -499,7 +499,7 @@ impl Owner {
                 self.dialogue = Some(brain);
                 self.speech = microphone;
                 if let Err(error) = self.present().await {
-                    self.pause_with_error(error).await;
+                    self.pause_with_error(error, "present_error").await;
                 }
             }
             return;
@@ -516,7 +516,7 @@ impl Owner {
         } else {
             Ready
         };
-        if self.interrupt(state).await.is_ok() {
+        if self.interrupt(state, "speech_interrupt").await.is_ok() {
             self.speech = microphone;
         }
     }
@@ -571,7 +571,7 @@ impl Owner {
             self.stop_playback().await;
             self.report_error(error);
         } else {
-            self.pause_with_error(error).await;
+            self.pause_with_error(error, "brain_error").await;
         }
     }
 
@@ -869,7 +869,7 @@ impl Owner {
                 self.partial(String::new());
                 if self.dialogue.is_some() {
                     let microphone = self.speech.take();
-                    if self.interrupt(Running).await.is_err() {
+                    if self.interrupt(Running, "speech_onset").await.is_err() {
                         return;
                     }
                     self.speech = microphone;

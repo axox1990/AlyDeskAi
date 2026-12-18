@@ -127,8 +127,8 @@ impl Work {
     }
 
     pub async fn apply(&self, id: u64, primitive: Primitive) -> Result<Receipt, ControlError> {
-        // Even a backend returning immediately must give pending takeover events
-        // a chance to preempt the next primitive in a burst.
+        // Even a backend returning immediately must give pending stop
+        // events a chance to preempt the next primitive in a burst.
         tokio::task::yield_now().await;
         self.apply_now(id, primitive).await
     }

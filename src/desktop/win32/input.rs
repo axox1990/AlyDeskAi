@@ -306,7 +306,7 @@ impl Watch {
                 // Our own windows (HUD pill, floating GUI panel and its
                 // child controls) carry PILL_PROPERTY; walk up from the
                 // child control under the point so GUI clicks are never
-                // mistaken for a physical takeover.
+                // mistaken for clicks elsewhere.
                 let on_overlay = unsafe {
                     let mut window = WindowFromPoint(event.pt);
                     let mut own = false;
@@ -337,7 +337,7 @@ impl Watch {
         if escape && src == InputSource::Physical && self.escape_down.replace(pressed) && pressed {
             return;
         }
-        // Only Escape carries meaning for takeover. Don't collect typed text.
+        // Only Escape carries meaning (double-Escape stop). Don't collect typed text.
         let key = if escape { "Escape" } else { "Key" };
         self.emit(
             src,
@@ -456,12 +456,20 @@ pub(super) fn events() -> BoxStream<'static, Result<InputEvent, DesktopError>> {
     // events() must return only after the hooks can observe the first action.
     let _ = installed.recv();
     Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-        let event = match rx.recv().await {
-            Ok(event) => event.map_err(DesktopError::Backend),
-            Err(broadcast::error::RecvError::Closed) => return None,
-            Err(error) => Err(DesktopError::Backend(error.to_string())),
-        };
-        Some((event, rx))
+        loop {
+            let event = match rx.recv().await {
+                Ok(event) => event.map_err(DesktopError::Backend),
+                Err(broadcast::error::RecvError::Closed) => return None,
+                // Lagged only lost some physical events (e.g. a burst of
+                // mouse motion); resync and keep the session alive. Only
+                // hook death (an Err item / Closed) is fatal.
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    crate::diag::log(&format!("input_stream_lagged_resync skipped={skipped}"));
+                    continue;
+                }
+            };
+            return Some((event, rx));
+        }
     }))
 }
 

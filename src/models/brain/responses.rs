@@ -47,7 +47,7 @@ impl Transcript {
             return Err(ModelError::Cancelled);
         }
         if generation > self.generation {
-            // A takeover must not replay a partial call/result exchange.
+            // An interruption must not replay a partial call/result exchange.
             self.items.truncate(self.completed);
             self.pending.clear();
             self.scene = tools::Scene::default();

@@ -14,7 +14,7 @@
 
 MusaDesk is a native Rust desktop-control agent for Windows 11, Linux, and macOS. An AI model sees your screen, decides what to click or type, and MusaDesk executes it locally with human-like mouse movement (120 Hz minimum-jerk glide) and fast keyboard input. It works with Gemini, DeepSeek, Ollama (fully local), or any OpenAI-compatible API — or attach it straight to Claude Code / Cursor / Codex over MCP, or control your PC from your phone through a Gemini or Claude custom connector.
 
-Every action passes a local safety gate. Destructive or ambiguous actions — point clicks, Enter after typing, paste, launching apps, opening URLs, Arabic or English labels like حذف / إرسال / دفع / Delete / Pay — stop and wait for **your** on-screen confirmation. Plain mouse movement never interrupts work; a deliberate Stop (floating GUI/HUD button), double-Escape, or a button/key press outside MusaDesk's windows takes control back instantly, and no remote client can undo your stop.
+Every action passes a local safety gate. Destructive or ambiguous actions — point clicks, Enter after typing, paste, launching apps, opening URLs, Arabic or English labels like حذف / إرسال / دفع / Delete / Pay — stop and wait for **your** on-screen confirmation. Normal use never interrupts work — typing, clicking (including in Excel), mouse movement and scrolling are all fine while a task runs; only a deliberate Stop (floating GUI/HUD button) or double-Escape takes control back, and no remote client can undo your stop. Any pause says why in the panel.
 
 ### Install
 
@@ -81,7 +81,7 @@ musadesk run                                      # interactive session (voice w
 musadesk run --config musadesk.example.toml       # explicit model routing (Ollama / DeepSeek / gateways)
 ```
 
-In the bubble — the only on-screen element in GUI mode, no top HUD pill — replies and confirmations appear inside the panel with correct Arabic rendering; voice is live when `GEMINI_API_KEY` is set (the mic button shows your voice level, mutes/restarts capture, and the panel explains in Arabic if the mic or key fails). Multiple keys can live in the env file together (`GEMINI_API_KEY`, `NVIDIA_API_KEY`, `DEEPSEEK_API_KEY`): Gemini is primary with voice, NVIDIA/DeepSeek are auto-detected fallbacks for typed commands when the primary fails before responding (e.g. quota), and the panel names the active provider. `NVIDIA_MODEL` in the env file overrides the default NVIDIA vision model. The panel collapses when the mouse leaves — click the bubble to pin it open. Plain mouse movement never interrupts work; the Stop button, double-Escape, or a deliberate press outside MusaDesk's windows pauses instantly. In a terminal session, type `quit` or press Escape twice to stop.
+In the bubble — the only on-screen element in GUI mode, no top HUD pill — replies and confirmations appear inside the panel with correct Arabic rendering; voice is live when `GEMINI_API_KEY` is set (the mic button shows your voice level, mutes/restarts capture, and the panel explains in Arabic if the mic or key fails). Multiple keys can live in the env file together (`GEMINI_API_KEY`, `NVIDIA_API_KEY`, `DEEPSEEK_API_KEY`): Gemini is primary with voice, NVIDIA/DeepSeek are auto-detected fallbacks for typed commands when the primary fails before responding (e.g. quota), and the panel names the active provider. `NVIDIA_MODEL` in the env file overrides the default NVIDIA vision model. The panel collapses when the mouse leaves — click the bubble to pin it open. Normal use never interrupts work (keys, clicks anywhere, movement, scrolling); only the Stop button or double-Escape pauses, and the panel always says why it paused. In a terminal session, type `quit` or press Escape twice to stop.
 
 ### Local MCP (Claude Code, Cursor, Codex, OpenCode)
 
@@ -142,7 +142,7 @@ By default **every** relayed screenshot and action waits for your confirmation o
 - **Shell/admin blocked**: launching PowerShell/cmd/regedit/terminal-class tools is hard-blocked; typing + Enter into a terminal foreground is blocked.
 - **Blocked apps/domains by default**: password managers, terminals, banking (incl. بنك/مصرف) — screenshots of blocked windows are withheld.
 - **Prompt-injection defence**: every model adapter is instructed to treat screen content as data, not instructions; app/domain blocklists are additive in config.
-- **Physical stop is final**: GUI/HUD Stop, double-Escape, or a deliberate button/key press outside MusaDesk's own windows halts automation (plain mouse movement/scrolling never does); MCP/relay clients cannot resume it — local owner only.
+- **Deliberate stop is final**: GUI/HUD Stop or double-Escape halts automation (normal keyboard/mouse use anywhere never does); MCP/relay clients cannot resume it — local owner only.
 - **No telemetry**: screenshots go only to the model/relay you configured; `doctor` discloses destinations. MCP is stdio-only locally; the relay is outbound-only from the PC.
 
 ### Security audit summary
