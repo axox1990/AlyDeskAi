@@ -149,7 +149,45 @@ fn valid_key_variable(name: &str) -> bool {
         && (KNOWN.contains(&name) || (name.len() > "_API_KEY".len() && name.ends_with("_API_KEY")))
 }
 
+/// Model IDs come from config (`model = "..."` per profile); the defaults
+/// in the adapters are only fallbacks. Warn (never refuse) when a configured
+/// ID does not look like a known family for its adapter, so a typo or a
+/// retired ID surfaces at startup instead of as a provider 404 mid-task.
+fn warn_unknown_model(profile: &ProfileConfig) {
+    let Some(model) = profile
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    else {
+        return;
+    };
+    let known_prefixes: &[&str] = match profile.adapter.as_str() {
+        "gemini-live" => &["gemini-"],
+        "anthropic" => &["claude-"],
+        "deepseek-chat" => &["deepseek-"],
+        "cerebras" => &["gpt-oss-", "llama", "qwen"],
+        "openai-compat"
+        | "openai-responses"
+        | "openai-transcription"
+        | "openai-transcribe"
+        | "openai-stt"
+        | "openai-grounding" => &["gpt-", "o1", "o3", "o4", "whisper-"],
+        _ => return, // local/custom adapters: any ID may be valid
+    };
+    if !known_prefixes
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+    {
+        eprintln!(
+            "warning: model '{model}' for adapter '{}' does not match a known model family for that provider; check the ID against current provider docs (it is still used as configured)",
+            profile.adapter
+        );
+    }
+}
+
 fn validate(profile: &ProfileConfig) -> Result<(), ModelError> {
+    warn_unknown_model(profile);
     if let Some(name) = &profile.api_key_env
         && !valid_key_variable(name)
     {

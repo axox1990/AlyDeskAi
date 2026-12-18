@@ -138,7 +138,7 @@ def verify_password_hash(password: str, stored: str) -> bool:
 
 @dataclass
 class Config:
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"  # loopback by default; opt in to 0.0.0.0 explicitly
     port: int = 8080
     state_file: str = "relay-state.json"
     audit_file: str = "relay-audit.jsonl"
@@ -168,7 +168,7 @@ class Config:
     def from_env(cls) -> "Config":
         env = os.environ
         cfg = cls(
-            host=env.get("MUSADESK_RELAY_HOST", "0.0.0.0"),
+            host=env.get("MUSADESK_RELAY_HOST", "127.0.0.1"),
             port=int(env.get("MUSADESK_RELAY_PORT", env.get("PORT", "8080"))),
             state_file=env.get("MUSADESK_RELAY_STATE_FILE", "relay-state.json"),
             audit_file=env.get("MUSADESK_RELAY_AUDIT_FILE", "relay-audit.jsonl"),
@@ -190,6 +190,15 @@ class Config:
                     "pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64> format; "
                     "generate one with: python3 relay.py hash-password")
         elif self.owner_password_plain:
+            loopback_host = self.host in ("localhost", "127.0.0.1", "::1")
+            public_loopback = bool(self.public_url) and urllib.parse.urlparse(
+                self.public_url).hostname in ("localhost", "127.0.0.1", "::1")
+            if not loopback_host or (self.public_url and not public_loopback):
+                raise SystemExit(
+                    "MUSADESK_RELAY_OWNER_PASSWORD (plain text) is refused "
+                    "when binding a non-loopback host or serving a public "
+                    "URL; use MUSADESK_RELAY_OWNER_PASSWORD_HASH "
+                    "(python3 relay.py hash-password).")
             print("WARNING: MUSADESK_RELAY_OWNER_PASSWORD is set in plain text. "
                   "This is for local development only; use "
                   "MUSADESK_RELAY_OWNER_PASSWORD_HASH in any real deployment.",

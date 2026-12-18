@@ -417,7 +417,7 @@ fn capture_params(args: Value) -> Result<CaptureRequest, Value> {
 
 fn blocked(state: SessionState) -> Value {
     let state = json!(state);
-    let message = ERR_MCP_BLOCKED.replacen("{}", state.as_str().unwrap(), 1);
+    let message = ERR_MCP_BLOCKED.replacen("{}", state.as_str().unwrap_or("unknown"), 1);
     json!({"code":-32001,"message":message,"data":{"state":state}})
 }
 
@@ -595,7 +595,8 @@ async fn call(
             return screenshot(envelope(&status), observation).await;
         }
         "desktop_act" => {
-            let (envelope, update) = act.expect("desktop_act parsed above");
+            let (envelope, update) =
+                act.ok_or_else(|| error(-32602, "desktop_act arguments were not parsed"))?;
             validate_update(&update)?;
             (require_fresh_envelope(state, &status, envelope)?, update)
         }

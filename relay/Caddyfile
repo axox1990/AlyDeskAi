@@ -1,0 +1,5 @@
+# Automatic HTTPS via Let's Encrypt. Point RELAY_DOMAIN's DNS at this
+# host, set it in .env, and `docker compose up -d`.
+{$RELAY_DOMAIN} {
+	reverse_proxy relay:8080
+}

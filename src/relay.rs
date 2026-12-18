@@ -1434,12 +1434,13 @@ async fn process_command(
         .unwrap_or(0)
         .clamp(1, MAX_COMMAND_LIFETIME_SECS);
     let timeout = COMMAND_TIMEOUT.min(Duration::from_secs(remaining as u64));
-    let response = match pipe
-        .as_mut()
-        .expect("pipe just spawned")
-        .call(&request, timeout)
-        .await
-    {
+    let Some(pipe_ref) = pipe.as_mut() else {
+        audit(label, "pipe_missing");
+        let response = rpc_error(&request, "local MCP pipe unavailable");
+        respond_with_retry(client, command, &response, label).await;
+        return;
+    };
+    let response = match pipe_ref.call(&request, timeout).await {
         Ok(response) => response,
         Err(why) => {
             // Pipe is desynced or dead; drop it so the next command gets a

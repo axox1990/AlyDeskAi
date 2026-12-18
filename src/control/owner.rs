@@ -563,7 +563,11 @@ impl Owner {
             Running => PillState::Running,
             Paused => PillState::Paused,
             Editing => PillState::Editing,
-            Reviewing => PillState::Reviewing(self.pending.as_ref().unwrap().prompt.clone()),
+            Reviewing => match &self.pending {
+                Some(pending) => PillState::Reviewing(pending.prompt.clone()),
+                // State/pending desync must never crash the control loop.
+                None => PillState::Paused,
+            },
             Terminated => PillState::Terminated,
         };
         // The reference rectangle is only used by canvas shapes after a capture.

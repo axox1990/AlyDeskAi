@@ -145,7 +145,10 @@ impl Dialogue {
                     if !tokio::task::coop::has_budget_remaining() {
                         continue;
                     }
-                    return Ok(self.deferred.pop_front().unwrap());
+                    if let Some(step) = self.deferred.pop_front() {
+                        return Ok(step);
+                    }
+                    continue;
                 }
                 else => return std::future::pending().await,
             };

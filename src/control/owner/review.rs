@@ -267,7 +267,16 @@ impl Owner {
             .as_ref()
             .is_some_and(|pending| matches!(pending.kind, PendingKind::Observe { .. }))
         {
-            let mut pending = self.pending.take().expect("pending checked above");
+            let Some(mut pending) = self.pending.take() else {
+                // Desync: fail closed, execute nothing.
+                self.respond(
+                    reply,
+                    Err(ControlError::InvalidRequest(
+                        "review state desync; nothing executed".into(),
+                    )),
+                );
+                return;
+            };
             self.status.review_id = None;
             self.status.state = pending.prior_state;
             let expired = Instant::now() >= pending.prompt.deadline;
@@ -296,7 +305,11 @@ impl Owner {
         let context = self.hud_context();
         self.job = Some(Box::pin(async move {
             let result = async {
-                let before = work.last.clone().expect("review has a baseline");
+                let before = work.last.clone().ok_or_else(|| {
+                    ControlError::InvalidRequest(
+                        "review has no baseline observation; nothing executed".into(),
+                    )
+                })?;
                 let after = work.capture(work.capture_request.clone()).await?;
                 let gate = gate::recheck(&before, &after);
                 if gate == Gate::Allow {
@@ -314,10 +327,16 @@ impl Owner {
         mut reply: Destination,
         result: Result<Gate, ControlError>,
     ) {
-        let pending = self
-            .pending
-            .take()
-            .expect("recheck belongs to active review");
+        let Some(pending) = self.pending.take() else {
+            // Recheck arrived with no active review: fail closed.
+            self.respond(
+                reply,
+                Err(ControlError::InvalidRequest(
+                    "recheck with no active review; nothing executed".into(),
+                )),
+            );
+            return;
+        };
         // A withdrawal can also arrive during the asynchronous screen capture.
         if pending.withdrawn {
             self.refuse_withdrawn(reply).await;

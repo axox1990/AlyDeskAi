@@ -1,0 +1,41 @@
+# MusaDesk relay + Caddy (automatic HTTPS). One-command deployment:
+#   cp .env.example .env   # set RELAY_DOMAIN + password hash (see README)
+#   docker compose up -d
+# The relay itself is never published on a host port; only Caddy faces
+# the internet. State persists in the musadesk-relay-data volume.
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    environment:
+      # Inside the container network the relay must listen on all
+      # interfaces for Caddy to reach it; compose does not publish it.
+      MUSADESK_RELAY_HOST: "0.0.0.0"
+      MUSADESK_RELAY_PORT: "8080"
+      MUSADESK_RELAY_OWNER_PASSWORD_HASH: "${MUSADESK_RELAY_OWNER_PASSWORD_HASH:?set via python3 relay.py hash-password}"
+      MUSADESK_RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?set RELAY_DOMAIN}"
+      MUSADESK_RELAY_TRUST_PROXY: "1"
+    volumes:
+      - musadesk-relay-data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      RELAY_DOMAIN: "${RELAY_DOMAIN:?set RELAY_DOMAIN}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - relay
+
+volumes:
+  musadesk-relay-data:
+  caddy-data:
+  caddy-config:

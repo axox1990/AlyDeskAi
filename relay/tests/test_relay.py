@@ -628,7 +628,17 @@ class UnitTestCase(unittest.TestCase):
         cfg.public_url = "http://127.0.0.1:8080"
         cfg.check_owner_config()  # loopback dev is fine
         cfg.public_url = "https://relay.example.com"
-        cfg.check_owner_config()
+        with self.assertRaises(SystemExit):  # plain password + public URL
+            cfg.check_owner_config()
+
+    def test_default_bind_is_loopback(self):
+        self.assertEqual(relay_mod.Config().host, "127.0.0.1")
+
+    def test_plain_password_refused_on_wildcard_bind(self):
+        cfg = relay_mod.Config(host="0.0.0.0",
+                               owner_password_plain="a-long-enough-password")
+        with self.assertRaises(SystemExit):
+            cfg.check_owner_config()
 
     def test_rate_limiter(self):
         limiter = relay_mod.RateLimiter({"bucket": (2, 60)})

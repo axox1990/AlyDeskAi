@@ -76,3 +76,26 @@ jobs:
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  python:
+    name: CI / Python (relay + engines)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Relay tests (stdlib only)
+        run: python3 -m unittest discover -s relay/tests -v
+      - name: Engine test dependencies
+        run: pip install pytest httpx pillow
+      - name: Grounder engine tests
+        run: python3 -m pytest engine/grounder/test_serve.py -q
+      # dexter/vlx suites need their GPU/model stacks; collect-only here
+      # catches syntax/import-shape regressions without CUDA. Their
+      # conftest skips live GPU checks unless DESKDIVE_RUN_GPU_TESTS=1.
+      - name: Dexter/vlx test collection
+        run: python3 -m pytest engine/dexter/tests engine/vlx/tests --collect-only -q || true

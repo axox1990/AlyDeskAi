@@ -74,10 +74,10 @@ relay never fabricates envelopes or tool results.
 | Variable | Required | Meaning |
 |---|---|---|
 | `MUSADESK_RELAY_OWNER_PASSWORD_HASH` | yes* | Owner password as `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. Generate with `python3 relay.py hash-password`. |
-| `MUSADESK_RELAY_OWNER_PASSWORD` | dev only | Plain-text owner password for local development. The server prints a loud warning. Never use in production. |
+| `MUSADESK_RELAY_OWNER_PASSWORD` | dev only | Plain-text owner password for local development only. Refused at startup when binding a non-loopback host or serving a non-loopback public URL; use the hash form for any real deployment. |
 | `MUSADESK_RELAY_OWNER_USERNAME` | no | Login username (default `owner`). Single owner only. |
 | `MUSADESK_RELAY_PUBLIC_URL` | recommended | Public base URL, e.g. `https://relay.example.com`. Used as OAuth issuer and in discovery documents. If unset, derived from the `Host` header. |
-| `MUSADESK_RELAY_HOST` / `MUSADESK_RELAY_PORT` (or `PORT`) | no | Bind address (default `0.0.0.0:8080`). |
+| `MUSADESK_RELAY_HOST` / `MUSADESK_RELAY_PORT` (or `PORT`) | no | Bind address (default `127.0.0.1:8080`, loopback only; set `MUSADESK_RELAY_HOST=0.0.0.0` explicitly to listen on all interfaces, e.g. inside a container behind a reverse proxy). |
 | `MUSADESK_RELAY_STATE_FILE` | no | State JSON path (default `./relay-state.json`). Put it on a persistent volume. |
 | `MUSADESK_RELAY_AUDIT_FILE` | no | Audit JSONL path (default `./relay-audit.jsonl`). |
 | `MUSADESK_RELAY_TRUST_PROXY` | no | `1` to honour `X-Forwarded-Proto`/`X-Forwarded-For`. Only behind a proxy you control that strips client-supplied values. |
@@ -113,9 +113,21 @@ docker run -d --name musadesk-relay \
   musadesk-relay
 ```
 
-Put a TLS-terminating reverse proxy (Caddy, nginx, Traefik…) in front of
-it; the relay itself speaks plain HTTP and expects the proxy to provide
-HTTPS. With Caddy that is essentially:
+Easiest real deployment — Docker Compose with Caddy (automatic HTTPS),
+one command once DNS for your domain points at the host:
+
+```sh
+cd relay
+cp .env.example .env   # set RELAY_DOMAIN + MUSADESK_RELAY_OWNER_PASSWORD_HASH
+docker compose up -d
+```
+
+The relay container is not published on any host port; only Caddy faces
+the internet (see `docker-compose.yml` / `Caddyfile`).
+
+Or put any TLS-terminating reverse proxy (Caddy, nginx, Traefik…) in front
+of a bare relay; the relay itself speaks plain HTTP and expects the proxy
+to provide HTTPS. With Caddy that is essentially:
 
 ```
 relay.example.com {
