@@ -13,7 +13,9 @@ pub(super) mod transport;
 
 use std::sync::Arc;
 
-use super::{Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, Output, ProfileConfig};
+use super::{
+    Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, Output, ProfileConfig, ScopePolicy,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MotorMode {
@@ -44,20 +46,29 @@ pub(crate) fn build_with_motor(
     api_key: Option<&str>,
     motor: MotorMode,
 ) -> Result<Arc<dyn Brain>, ModelError> {
+    build_with_motor_and_policy(profile, api_key, motor, ScopePolicy::default())
+}
+
+pub(crate) fn build_with_motor_and_policy(
+    profile: &ProfileConfig,
+    api_key: Option<&str>,
+    motor: MotorMode,
+    policy: ScopePolicy,
+) -> Result<Arc<dyn Brain>, ModelError> {
     if profile.adapter == "disabled" {
         return Ok(Arc::new(Disabled));
     }
     if profile.adapter == "gemini-live" {
-        return Ok(Arc::new(gemini_live::Live::with_motor(
-            profile, api_key, motor,
+        return Ok(Arc::new(gemini_live::Live::with_motor_and_policy(
+            profile, api_key, motor, policy,
         )?));
     }
     if profile.adapter == "openai-responses" {
-        return Ok(Arc::new(responses::Responses::new(
-            profile, api_key, motor,
+        return Ok(Arc::new(responses::Responses::with_policy(
+            profile, api_key, motor, policy,
         )?));
     }
-    Ok(Arc::new(chat::Chat::new_with_motor(
-        profile, api_key, motor,
+    Ok(Arc::new(chat::Chat::new_with_motor_and_policy(
+        profile, api_key, motor, policy,
     )?))
 }

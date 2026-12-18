@@ -1,6 +1,12 @@
 # Run with musadesk run --config musadesk.example.toml
 # Keep credentials in your environment or ~/.config/musadesk/env (legacy ~/.config/deskdive/env also read).
-# The selected brain receives commands and screen captures.
+# The selected brain receives commands and screen captures. At startup (and
+# in `musadesk doctor`) MusaDesk prints exactly what leaves this machine and
+# to which host. Screenshots of blocked apps are withheld: password managers,
+# terminals and banking are blocked by default; add your own entries here
+# (additive only, defaults cannot be removed):
+# blocked_apps = ["MyVault"]
+# blocked_domains = ["internal.example"]
 [routing]
 speech = "disabled"
 brain = "fast"
@@ -15,7 +21,10 @@ api_key_env = "GEMINI_API_KEY"
 
 # Or pair local/OpenAI-compatible STT (whisper.cpp, faster-whisper, LocalAI) with any brain:
 # Set speech = "whisper" and brain = "fast" (or a local Ollama profile).
-# Custom/local endpoints skip API keys unless api_key_env is set.
+# Custom/local endpoints skip API keys unless api_key_env is set. A key is
+# only sent to the provider's canonical host or a loopback endpoint; sending
+# one to a custom remote endpoint requires allow_custom_endpoint_with_key =
+# true in that profile. Remote endpoints must be https/wss.
 # [profiles.whisper]
 # adapter = "openai-transcribe"
 # model = "whisper-1"
@@ -64,3 +73,5 @@ endpoint = "http://127.0.0.1:8000/v1/systemone"
 adapter = "aggregate"
 endpoint = "https://router.example.com/v1"
 api_key_env = "DESKDIVE_ROUTER_KEY"
+# Required: this key goes to a custom (non-canonical) endpoint host.
+allow_custom_endpoint_with_key = true

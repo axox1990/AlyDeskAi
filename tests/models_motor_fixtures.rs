@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
+use image::{Rgba, RgbaImage};
 use musadesk::{
     desktop::{Observation, Rect},
     models::{Ctx, ProfileConfig},
 };
-use image::{Rgba, RgbaImage};
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio::{
@@ -31,6 +31,7 @@ pub fn profile(adapter: &str, endpoint: Option<String>) -> ProfileConfig {
         api_key_env: None,
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     }
 }
 

@@ -1,6 +1,11 @@
 #[path = "models_motor_fixtures.rs"]
 pub mod fixture;
 
+use futures::{
+    FutureExt, StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
 use musadesk::{
     bench,
     desktop::{
@@ -11,11 +16,6 @@ use musadesk::{
         Brain, BrainEvent, BrainInput, Check, Ctx, Input, ModelBundle, ModelCapabilities,
         ModelError, OsPredicate, Output, Pcm, Speech, SpeechEvent, Verdict, motor, verify,
     },
-};
-use futures::{
-    FutureExt, StreamExt,
-    future::BoxFuture,
-    stream::{self, BoxStream},
 };
 use std::{
     path::Path,
@@ -242,7 +242,7 @@ async fn cloud_verifier_requires_a_structured_verdict_and_keeps_clipboard_digest
     let body = &requests[0].body;
     assert!(!body.to_string().contains("12345678912345"));
     assert_eq!(body["model"], "vision");
-    let content = body["messages"][0]["content"].as_array().unwrap();
+    let content = body["messages"][1]["content"].as_array().unwrap();
     assert_eq!(content.len(), 3);
     assert_eq!(content[1]["type"], "image_url");
     assert_eq!(content[2]["type"], "image_url");
@@ -485,7 +485,7 @@ async fn bench_measures_real_grounder_error_systemone_usage_and_first_text_witho
     );
     assert_eq!(verification.await.unwrap().len(), 3);
     let requests = grounding.await.unwrap();
-    let content = &requests[0].body["messages"][0]["content"];
+    let content = &requests[0].body["messages"][1]["content"];
     let data = content[1]["image_url"]["url"].as_str().unwrap();
     let png = STANDARD
         .decode(data.strip_prefix("data:image/png;base64,").unwrap())

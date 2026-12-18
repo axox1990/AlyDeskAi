@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
-use musadesk::{control::*, desktop::*, models::*, overlay::*};
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
+use musadesk::{control::*, desktop::*, models::*, overlay::*};
 use support::{Events, Harness, config, envelope};
 
 #[derive(Default)]

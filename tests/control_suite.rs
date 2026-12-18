@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
 use musadesk::{
     audio::{AudioBackend, AudioError, Pcm},
     control::*,
@@ -20,7 +21,6 @@ use musadesk::{
     overlay::{OverlayEvent, OverlayShape, PillState},
     ui_copy::ERR_DRIFT_CANCELLED,
 };
-use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout};
 
@@ -164,6 +164,22 @@ async fn submit(control: &ControlHandle, update: Update) -> Result<ResultMsg, Co
         .await
 }
 
+/// Submit, and if the gate holds the action for owner review (point
+/// clicks/drags, paste, launches, ...), confirm it via the status
+/// `review_id` and return the confirmed result.
+async fn submit_confirmed(control: &ControlHandle, update: Update) -> ResultMsg {
+    let result = submit(control, update).await.unwrap();
+    if matches!(result, ResultMsg::Nack { .. }) {
+        let status = control.status().await.unwrap();
+        assert_eq!(status.state, SessionState::Reviewing);
+        return control
+            .confirm_review(status.review_id.unwrap())
+            .await
+            .unwrap();
+    }
+    result
+}
+
 #[tokio::test]
 async fn native_focus_and_paste_bypass_motor_and_use_the_source_observation() {
     let io = Arc::new(Harness::default());
@@ -173,13 +189,25 @@ async fn native_focus_and_paste_bypass_motor_and_use_the_source_observation() {
         .unwrap();
     assert!(matches!(result, ResultMsg::Verified(_)));
     let id = control.status().await.unwrap().observation_id.unwrap();
-    let result = submit(&control, semantic("clipboard_paste", "hello"))
+    // Paste is always held for owner review: nothing is applied until the
+    // owner confirms via the status review_id.
+    let proposed = submit(&control, semantic("clipboard_paste", "hello"))
+        .await
+        .unwrap();
+    assert!(matches!(proposed, ResultMsg::Nack { .. }));
+    assert!(io.applied.lock().unwrap().is_empty());
+    let waiting = control.status().await.unwrap();
+    assert_eq!(waiting.state, SessionState::Reviewing);
+    let result = control
+        .confirm_review(waiting.review_id.unwrap())
         .await
         .unwrap();
     assert!(matches!(result, ResultMsg::Verified(_)));
+    // Confirmation re-captures first, so the paste applies against that
+    // fresh source observation, not the pre-review frame.
     assert_eq!(
         *io.applied.lock().unwrap(),
-        [(id, Primitive::Text("hello".into()))]
+        [(id + 1, Primitive::Text("hello".into()))]
     );
     let trace = io.trace.lock().unwrap();
     assert!(!trace.contains(&"motor"));
@@ -274,7 +302,9 @@ async fn a_capture_only_desktop_can_be_watched_but_never_driven() {
     assert!(stopped.is_ok(), "{stopped:?}");
 }
 
-/// The same updates are not refused where input is available.
+/// The same updates are not refused where input is available. Paste is
+/// still held for owner review first; confirming it (and plain typing)
+/// executes on a driveable desktop.
 #[tokio::test]
 async fn the_capture_only_check_leaves_a_driveable_desktop_alone() {
     let io = Arc::new(Harness::default());
@@ -283,8 +313,11 @@ async fn the_capture_only_check_leaves_a_driveable_desktop_alone() {
         semantic("clipboard_paste", "hello"),
         Update::Ready(Action::Text("typed".into())),
     ] {
-        let result = submit(&control, update).await;
-        assert!(result.is_ok(), "{result:?}");
+        let result = submit_confirmed(&control, update).await;
+        assert!(
+            matches!(result, ResultMsg::Verified(_) | ResultMsg::Executed { .. }),
+            "{result:?}"
+        );
     }
     assert_eq!(io.applied.lock().unwrap().len(), 2);
 }
@@ -857,6 +890,49 @@ async fn brain_submit(io: &Harness, control: &ControlHandle, update: Update) -> 
     result.clone()
 }
 
+/// Brain submit for an action the gate holds for owner review (e.g. a
+/// point click): no tool result reaches the brain while it waits, the
+/// owner confirms via the status `review_id`, and the confirmed result
+/// is the next tool result.
+async fn brain_submit_confirmed(
+    io: &Harness,
+    control: &ControlHandle,
+    update: Update,
+) -> ResultMsg {
+    let offset = io.brain_inputs.lock().unwrap().len();
+    let id = queue_brain_update(io, control, update).await;
+    let waiting = until_state(control, SessionState::Reviewing).await;
+    let review_id = waiting.review_id.unwrap();
+    assert_eq!(io.brain_inputs.lock().unwrap().len(), offset);
+    // The prompt job may still be draining when Reviewing first shows;
+    // confirm only takes effect once it has, so retry until it lands.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match control.confirm_review(review_id).await {
+                Ok(_) => break,
+                Err(_) => {
+                    assert_eq!(control.status().await.unwrap().review_id, Some(review_id));
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("confirm timed out");
+    until_inputs(io, offset + 2).await;
+    let status = control.status().await.unwrap();
+    let inputs = io.brain_inputs.lock().unwrap();
+    let BrainInput::ToolResult { command_id, result } = &inputs[offset] else {
+        panic!("expected Brain tool result");
+    };
+    assert_eq!(command_id, &id);
+    assert!(matches!(&inputs[offset + 1],
+        BrainInput::Observation { observation, scene_revision }
+        if Some(observation.observation_id) == status.observation_id
+            && *scene_revision == status.scene_revision));
+    result.clone()
+}
+
 fn repeat_nack(status: &ControlStatus) -> ResultMsg {
     ResultMsg::Nack {
         reason: "Repeated identical desktop action blocked. Inspect the screen or try a different approach.".into(),
@@ -892,14 +968,20 @@ async fn fourth_brain_click_or_text_is_blocked_and_a_different_action_can_execut
         })
     });
     let texts = ["repeat"; 4].map(|text| Update::Ready(Action::Text(text.into())));
-    for [first, second, third, fourth] in [clicks, texts] {
+    // Point clicks are held for owner review each time; plain text is not.
+    for (reviewed, [first, second, third, fourth]) in [(true, clicks), (false, texts)] {
         let io = Arc::new(Harness::default());
         let control = io.start().await;
         control.command("repeat".into()).await.unwrap();
         until_inputs(&io, 2).await;
         for (index, update) in [first, second, third].into_iter().enumerate() {
+            let result = if reviewed {
+                brain_submit_confirmed(&io, &control, update).await
+            } else {
+                brain_submit(&io, &control, update).await
+            };
             assert!(matches!(
-                brain_submit(&io, &control, update).await,
+                result,
                 ResultMsg::Executed { .. } | ResultMsg::Verified(_)
             ));
             assert_eq!(io.applied.lock().unwrap().len(), index + 1);
@@ -1858,14 +1940,17 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
             delta: -3,
         },
     ] {
-        submit(&control, Update::Ready(action)).await.unwrap();
+        // Point click/drag are held for owner review; move/scroll are not.
+        submit_confirmed(&control, Update::Ready(action)).await;
     }
+    // Reviewed actions apply against the confirmation re-capture, and
+    // verified actions advance the frame again for the next one.
     assert_eq!(
         *io.applied.lock().unwrap(),
         [
             (1, Primitive::Move { point: p }),
             (
-                1,
+                2,
                 Primitive::Click {
                     point: q,
                     button: MouseButton::Right,
@@ -1873,7 +1958,7 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
                 }
             ),
             (
-                2,
+                4,
                 Primitive::Drag {
                     from: p,
                     to: q,
@@ -1881,7 +1966,7 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
                 }
             ),
             (
-                3,
+                5,
                 Primitive::Scroll {
                     target: p,
                     delta: -3
@@ -1997,10 +2082,20 @@ async fn post_action_capture_failure_invalidates_the_old_frame_without_repeating
     let control = io.start().await;
     control.observe(CaptureRequest::default()).await.unwrap();
     let old = envelope(&control.status().await.unwrap());
-    io.fail_capture.store(true, Ordering::Relaxed);
-    let result = control
+    // Paste is held for owner review; arm the capture failure to trip
+    // only once the confirmed paste has applied, so the confirmation
+    // re-capture still succeeds and the post-action capture is the one
+    // that fails.
+    let proposed = control
         .submit(old.clone(), semantic("clipboard_paste", "once"))
-        .await;
+        .await
+        .unwrap();
+    assert!(matches!(proposed, ResultMsg::Nack { .. }));
+    assert!(io.applied.lock().unwrap().is_empty());
+    io.fail_capture_on_apply.store(true, Ordering::Relaxed);
+    let waiting = control.status().await.unwrap();
+    assert_eq!(waiting.state, SessionState::Reviewing);
+    let result = control.confirm_review(waiting.review_id.unwrap()).await;
     assert!(matches!(result, Ok(ResultMsg::Failed(reason)) if reason.contains("executed")));
     assert_eq!(control.status().await.unwrap().observation_id, None);
     assert!(matches!(
@@ -2108,6 +2203,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
             api_key_env: None,
             thinking: None,
             reasoning_effort: None,
+            allow_custom_endpoint_with_key: false,
         },
         None,
     )

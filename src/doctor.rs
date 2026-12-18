@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use futures::{FutureExt, StreamExt};
 #[cfg(target_os = "linux")]
 use musadesk::desktop::DesktopBackend;
 use musadesk::{
@@ -17,7 +18,6 @@ use musadesk::{
     },
     overlay::{self, PillState, Scene},
 };
-use futures::{FutureExt, StreamExt};
 use serde::Serialize;
 use tokio::{process::Command, time::timeout};
 use url::Url;
@@ -260,7 +260,7 @@ async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), su
                     format!("{session} support"),
                     false,
                     reason,
-                    "cargo install --locked --features wayland --git https://github.com/lymvista/DeskDive",
+                    "build from this fork: cargo build --release --locked --features wayland",
                 );
                 return Ok(());
             }
@@ -401,6 +401,21 @@ fn key_fix(key: &str) -> String {
 }
 
 async fn models(report: &mut Report, config: &RoutingConfig) {
+    // Startup disclosure: what leaves this machine and to which host.
+    for line in routing::disclosure_lines(config) {
+        report.check("Data disclosure", true, line, "");
+    }
+    let policy = config.scope_policy();
+    report.check(
+        "Blocked apps/domains",
+        true,
+        format!(
+            "{} app keywords, {} domain entries (password managers, terminals, banking by default)",
+            policy.blocked_apps().len(),
+            policy.blocked_domains().len()
+        ),
+        "",
+    );
     let mut keys = BTreeSet::from(["DEEPSEEK_API_KEY", "GEMINI_API_KEY"]);
     let mut endpoints = BTreeSet::new();
     for profile in config.profiles.values() {
@@ -426,7 +441,7 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
         Err(error) => {
             let fix = match &error {
                 ModelError::MissingEnv { variable, .. } => key_fix(variable),
-                _ => "musadesk doctor --config deskdive.example.toml".into(),
+                _ => "musadesk doctor --config musadesk.example.toml".into(),
             };
             report.check("Model routing", false, error.to_string(), fix);
         }
@@ -447,7 +462,7 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
             (Some("127.0.0.1"), Some(8000)) => {
                 "(cd engine/vlx && .venv/bin/python -m deskdive_vlx --model-dir \"$VLX_MODEL_DIR\" --device cuda:0)"
             }
-            _ => "musadesk doctor --config deskdive.example.toml",
+            _ => "musadesk doctor --config musadesk.example.toml",
         };
         report.check(
             url.origin().ascii_serialization(),
@@ -471,7 +486,7 @@ pub async fn run(
     let config = match config {
         Ok(config) => config,
         Err(error) => {
-            let fix = "musadesk doctor --config deskdive.example.toml";
+            let fix = "musadesk doctor --config musadesk.example.toml";
             if json {
                 report.check("Configuration", false, error.to_string(), fix);
                 report.print(true)?;

@@ -1,9 +1,9 @@
 //! Conversation and MCP discovery without an X server. No simulated screen or input.
+use futures::{future::BoxFuture, stream::BoxStream};
 use musadesk::desktop::{
     Capabilities, CaptureRequest, DesktopBackend, DesktopError, InputEvent, Observation, Primitive,
     Receipt,
 };
-use futures::{future::BoxFuture, stream::BoxStream};
 use tokio_util::sync::CancellationToken;
 
 pub struct NoDisplay;

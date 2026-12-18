@@ -64,3 +64,5 @@ endpoint = "http://127.0.0.1:8000/v1/systemone"
 adapter = "aggregate"
 endpoint = "https://router.example.com/v1"
 api_key_env = "DESKDIVE_ROUTER_KEY"
+# Required: this key goes to a custom (non-canonical) endpoint host.
+allow_custom_endpoint_with_key = true

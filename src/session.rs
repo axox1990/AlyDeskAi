@@ -347,7 +347,10 @@ pub fn resolve_with(
     if let Some(session) = requested {
         return ready(probe, session, How::Requested("--session"), wayland_built);
     }
-    if let Some(value) = probe.var("MUSADESK_SESSION").or_else(|| probe.var("DESKDIVE_SESSION")) {
+    if let Some(value) = probe
+        .var("MUSADESK_SESSION")
+        .or_else(|| probe.var("DESKDIVE_SESSION"))
+    {
         return match value.parse() {
             Ok(session) => ready(
                 probe,
@@ -426,11 +429,10 @@ pub fn remembered_path() -> Option<PathBuf> {
 pub fn remembered() -> Option<Session> {
     let home = std::env::home_dir()?;
     for dir in [".config/musadesk/session", ".config/deskdive/session"] {
-        if let Ok(text) = std::fs::read_to_string(home.join(dir)) {
-            if let Ok(session) = text.parse() {
+        if let Ok(text) = std::fs::read_to_string(home.join(dir))
+            && let Ok(session) = text.parse() {
                 return Some(session);
             }
-        }
     }
     None
 }

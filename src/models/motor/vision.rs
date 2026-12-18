@@ -8,7 +8,7 @@ use reqwest::{
 use serde_json::{Value, json};
 
 use crate::desktop::{Observation, Rect};
-use crate::models::{ModelError, ProfileConfig};
+use crate::models::{ModelError, ProfileConfig, SCREEN_CONTENT_GUARD};
 
 /// Map inclusive source pixel endpoints into a possibly reduced capture.
 pub fn frame_roi(obs: &Observation, roi: Rect) -> Option<(u32, u32, u32, u32)> {
@@ -57,9 +57,11 @@ impl Http {
         model: Option<String>,
         key: Option<&str>,
     ) -> Result<Self, ModelError> {
-        let mut endpoint = Url::parse(url)
+        // Same rules as the brain transport: https for remote hosts,
+        // plaintext http only on loopback, no credentials/query/fragment.
+        let mut endpoint = crate::models::brain::transport::parse_endpoint(url)
             .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
             .ok_or_else(|| ModelError::Config("Invalid HTTP vision endpoint".into()))?;
         let path = endpoint.path().trim_end_matches('/');
         let path = if path.is_empty() {
@@ -124,7 +126,10 @@ impl Http {
                 .map(|url| json!({"type":"image_url", "image_url":{"url":url}})),
         );
         let mut body = json!({
-            "messages": [{"role":"user","content":content}],
+            "messages": [
+                {"role":"system","content":SCREEN_CONTENT_GUARD},
+                {"role":"user","content":content}
+            ],
             "response_format": {"type":"json_object"},
             "temperature": 0,
             "stream": false,

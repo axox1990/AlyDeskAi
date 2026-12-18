@@ -79,8 +79,16 @@ enum Command {
         #[arg(long)]
         text_only: bool,
         /// Hide the HUD. With no display, only conversation is available.
+        /// Refused on its own: hiding the HUD also hides its Stop/Confirm
+        /// while capture and input stay active, so it additionally requires
+        /// --headless-i-understand-the-risk.
         #[arg(long)]
         headless: bool,
+        /// Explicitly accept invisible operation: no HUD, no on-screen
+        /// Stop/Confirm, while desktop capture and input remain active.
+        /// Implies --headless.
+        #[arg(long)]
+        headless_i_understand_the_risk: bool,
     },
     /// Check the desktop, audio tools, local workers and model configuration.
     #[command(after_help = examples!("doctor", "doctor --json | jq .", "doctor --config deskdive.example.toml"))]
@@ -103,14 +111,22 @@ enum Command {
         json: bool,
     },
     /// Serve desktop tools over line-delimited JSON-RPC on standard I/O.
-    #[command(after_help = examples!("mcp --print-config", "mcp --headless", "mcp --config deskdive.example.toml"))]
+    #[command(after_help = examples!("mcp --print-config", "mcp --headless --headless-i-understand-the-risk", "mcp --config deskdive.example.toml"))]
     Mcp {
         /// Print an OpenCode stdio server configuration and exit.
         #[arg(long)]
         print_config: bool,
-        /// Hide the HUD while keeping desktop tools available on a connected display.
+        /// Hide the HUD while keeping desktop tools available on a connected
+        /// display. Refused on its own: it removes the on-screen Stop/Confirm
+        /// while capture and input stay active, so it additionally requires
+        /// --headless-i-understand-the-risk.
         #[arg(long)]
         headless: bool,
+        /// Explicitly accept invisible operation: no HUD, no on-screen
+        /// Stop/Confirm, while desktop capture and input remain active.
+        /// Implies --headless.
+        #[arg(long)]
+        headless_i_understand_the_risk: bool,
     },
     /// Register this executable's KDE desktop entry for KWin Wayland permissions.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -130,6 +146,45 @@ fn hud_scale(value: &str) -> Result<f32, &'static str> {
         .ok_or("expected a finite HUD scale from 0.5 to 3.0")
 }
 
+/// Whether invisible operation was explicitly accepted. `--headless` alone
+/// is refused (SECURITY-AUDIT.md H5): it hides the HUD Stop/Confirm while
+/// keeping desktop capture and input, so actions could execute invisibly.
+/// `--headless-i-understand-the-risk` is the explicit opt-in and implies
+/// `--headless`.
+fn headless_mode(command: &Command) -> Result<bool, Error> {
+    let (headless, acknowledged) = match command {
+        Command::Run {
+            headless,
+            headless_i_understand_the_risk,
+            ..
+        }
+        | Command::Mcp {
+            headless,
+            headless_i_understand_the_risk,
+            ..
+        } => (*headless, *headless_i_understand_the_risk),
+        _ => return Ok(false),
+    };
+    if headless && !acknowledged {
+        return Err(concat!(
+            "--headless alone is refused: it hides the HUD Stop/Confirm ",
+            "while desktop capture and input remain active, so actions ",
+            "could execute invisibly. If you really intend that, pass ",
+            "--headless --headless-i-understand-the-risk."
+        )
+        .into());
+    }
+    Ok(headless || acknowledged)
+}
+
+const HEADLESS_WARNING: &str = concat!(
+    "WARNING: headless mode (--headless-i-understand-the-risk): no HUD and ",
+    "no on-screen Stop/Confirm. If a display is connected, desktop capture ",
+    "and input remain active and actions can execute invisibly. Physical ",
+    "takeover and double-Escape still pause/stop locally; gated actions ",
+    "fail closed without a local Confirm."
+);
+
 impl Cli {
     fn hud_options(&self) -> overlay::HudOptions {
         overlay::HudOptions {
@@ -141,11 +196,10 @@ impl Cli {
     #[cfg(any(target_os = "macos", test))]
     fn needs_appkit(&self) -> bool {
         match self.command {
-            Command::Mcp {
-                print_config,
-                headless,
-            } => !print_config && !headless,
-            Command::Run { headless, .. } => !headless,
+            Command::Mcp { print_config, .. } => {
+                !print_config && !headless_mode(&self.command).unwrap_or(true)
+            }
+            Command::Run { .. } => !headless_mode(&self.command).unwrap_or(true),
             Command::Doctor { .. } => true,
             Command::Bench { gui, .. } => gui,
             #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -241,7 +295,7 @@ fn plan(
         }
         Outcome::Headless => Plan::Fail(
             "No display found. Run inside a graphical session, or use \
-             `musadesk run --headless --text-only` for conversation only."
+             `musadesk run --headless --headless-i-understand-the-risk --text-only` for conversation only."
                 .into(),
         ),
         // Variables point at a display server that is not there. As without any
@@ -296,10 +350,8 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
     use std::io::IsTerminal;
 
     // These can run without a display, for conversation and tool discovery.
-    let optional_display = matches!(
-        command,
-        Command::Mcp { .. } | Command::Run { headless: true, .. }
-    );
+    let optional_display = matches!(command, Command::Mcp { .. })
+        || (matches!(command, Command::Run { .. }) && headless_mode(command).unwrap_or(false));
     let may_ask = may_ask(
         command,
         io::stdin().is_terminal(),
@@ -370,6 +422,9 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
 }
 
 async fn execute(cli: Cli) -> Result<(), Error> {
+    if headless_mode(&cli.command)? {
+        eprintln!("{HEADLESS_WARNING}");
+    }
     #[cfg(target_os = "linux")]
     {
         if cli.forget_session {
@@ -403,7 +458,9 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             prompt,
             text_only,
             headless,
+            headless_i_understand_the_risk,
         } => {
+            let headless = headless || headless_i_understand_the_risk;
             if config.routing.brain == "disabled" {
                 eprintln!(
                     "No brain selected. Set DEEPSEEK_API_KEY or GEMINI_API_KEY, or choose a profile with --config."
@@ -434,8 +491,13 @@ async fn execute(cli: Cli) -> Result<(), Error> {
                 println!("Saved benchmark reports to {}", output.display());
             }
         }
-        Command::Mcp { headless, .. } => {
-            let headless = headless || !desktop.capabilities().capture;
+        Command::Mcp {
+            headless,
+            headless_i_understand_the_risk,
+            ..
+        } => {
+            let headless =
+                headless || headless_i_understand_the_risk || !desktop.capabilities().capture;
             let control = session(desktop, models, headless, false, hud).await?;
             tracing::info!("MCP ready on standard I/O");
             let result = mcp::serve_stdio(control.clone()).await;
@@ -454,10 +516,13 @@ fn start(cli: Cli) -> Result<(), Error> {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Error> {
+    // Refuse --headless alone before anything starts or is printed: a printed
+    // config must not hand an MCP client a command that runs invisibly
+    // without the explicit acknowledgement travelling with it.
+    let headless = headless_mode(&cli.command)?;
     // Printing a config must not start AppKit, initialize a desktop, or read credentials.
     if let Command::Mcp {
-        print_config: true,
-        headless,
+        print_config: true, ..
     } = cli.command
     {
         #[cfg(target_os = "linux")]
@@ -475,6 +540,7 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
         ];
         if headless {
             command.push(PathBuf::from("--headless"));
+            command.push(PathBuf::from("--headless-i-understand-the-risk"));
         }
         // The MCP client starts the server later, with its own environment. A
         // session chosen here must travel with the command, or a mixed desktop
@@ -541,9 +607,43 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
     let needs_appkit = |args: &[&str]| Cli::try_parse_from(args).unwrap().needs_appkit();
     assert!(needs_appkit(&["deskdive", "mcp"]));
     assert!(!needs_appkit(&["deskdive", "mcp", "--headless"]));
+    assert!(!needs_appkit(&[
+        "deskdive",
+        "mcp",
+        "--headless-i-understand-the-risk"
+    ]));
     assert!(!needs_appkit(&["deskdive", "mcp", "--print-config"]));
     assert!(!needs_appkit(&["deskdive", "run", "--headless"]));
     assert!(needs_appkit(&["deskdive", "doctor"]));
+}
+
+#[test]
+fn headless_alone_is_refused_and_acknowledgement_implies_headless() {
+    let mode = |args: &[&str]| headless_mode(&Cli::try_parse_from(args).unwrap().command);
+    for args in [
+        &["deskdive", "run", "--headless"][..],
+        &["deskdive", "mcp", "--headless"][..],
+        &["deskdive", "mcp", "--headless", "--print-config"][..],
+    ] {
+        let error = mode(args).unwrap_err().to_string();
+        assert!(
+            error.contains("--headless-i-understand-the-risk"),
+            "{args:?}: {error}"
+        );
+    }
+    assert!(!mode(&["deskdive", "run"]).unwrap());
+    assert!(!mode(&["deskdive", "mcp"]).unwrap());
+    assert!(
+        mode(&[
+            "deskdive",
+            "run",
+            "--headless",
+            "--headless-i-understand-the-risk"
+        ])
+        .unwrap()
+    );
+    // The acknowledgement alone is explicit enough to imply headless.
+    assert!(mode(&["deskdive", "mcp", "--headless-i-understand-the-risk"]).unwrap());
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -557,11 +657,13 @@ mod tests {
         let mcp = Command::Mcp {
             print_config: false,
             headless: false,
+            headless_i_understand_the_risk: false,
         };
         let run = Command::Run {
             prompt: None,
             text_only: false,
             headless: false,
+            headless_i_understand_the_risk: false,
         };
         let bench = Command::Bench {
             output: PathBuf::new(),

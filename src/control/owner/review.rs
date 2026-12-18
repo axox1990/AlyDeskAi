@@ -49,7 +49,7 @@ impl Owner {
             prompt: ReviewPrompt {
                 review_id,
                 deadline,
-                summary: gate::summary(&update),
+                summary: gate::summary_in(&update, self.gate_context()),
             },
             update,
             tool_id: reply.command_id.take(),
@@ -146,6 +146,14 @@ impl Owner {
         let result = match result {
             Ok(Gate::Allow) if Instant::now() < pending.prompt.deadline => {
                 self.status.state = Running;
+                // The owner just confirmed this exact action: remember it
+                // only if it is a narrow safe launch/origin (never a point
+                // click, Enter, typing or anything destructive), and record
+                // approved typing in the rolling buffer.
+                if let Some(key) = gate::remember_key(&pending.update) {
+                    self.approved.insert(key);
+                }
+                self.note_typed(&pending.update);
                 self.execute(pending.update, reply);
                 return;
             }

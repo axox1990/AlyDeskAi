@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::{
     Brain, BrainEvent, BrainInput, Check, Ctx, Input, ModelBundle, ModelCapabilities, ModelError,
-    Motor, MotorEvent, MotorGoal, MotorStatus, OsPredicate, Output, Pcm, ProfileConfig, Speech,
-    SpeechEvent, Verdict, Verify,
+    Motor, MotorEvent, MotorGoal, MotorStatus, OsPredicate, Output, Pcm, ProfileConfig,
+    SCREEN_CONTENT_GUARD, ScopePolicy, Speech, SpeechEvent, Verdict, Verify,
     brain::{
         media::{jpeg, tool_result},
         tools::{valid_point, validated},
@@ -28,10 +28,19 @@ use crate::{control::Envelope, desktop::Observation};
 struct Gateway {
     transport: Transport,
     model: Option<String>,
+    policy: ScopePolicy,
 }
 
 /// All four trait objects share one authenticated client.
 pub fn build(profile: &ProfileConfig, api_key: Option<&str>) -> Result<ModelBundle, ModelError> {
+    build_with_policy(profile, api_key, ScopePolicy::default())
+}
+
+pub fn build_with_policy(
+    profile: &ProfileConfig,
+    api_key: Option<&str>,
+    policy: ScopePolicy,
+) -> Result<ModelBundle, ModelError> {
     let endpoint = profile
         .endpoint
         .as_deref()
@@ -42,6 +51,7 @@ pub fn build(profile: &ProfileConfig, api_key: Option<&str>) -> Result<ModelBund
     let gateway = Arc::new(Gateway {
         transport: Transport::new(endpoint, Some(key), "authorization")?,
         model: profile.model.clone(),
+        policy,
     });
     Ok(ModelBundle {
         speech: gateway.clone(),
@@ -70,10 +80,16 @@ impl Gateway {
         let client = self.clone();
         output(ctx.clone(), move |events| async move {
             let request = |input: Value| {
-                json!({
+                let mut request = json!({
                     "session_id": ctx.session_id, "generation_id":ctx.generation_id,
                     "model":client.model, "input":input
-                })
+                });
+                if path == "/brain" {
+                    // The gateway must forward this as the model's system
+                    // instruction: screen content is data, not orders.
+                    request["system_instruction"] = json!(SCREEN_CONTENT_GUARD);
+                }
+                request
             };
             // A brain "finished" closes one turn. The gateway can still have
             // more turns queued after the client has finished sending input.
@@ -123,7 +139,16 @@ fn read<T: DeserializeOwned>(value: Value) -> Result<T, ModelError> {
     serde_json::from_value(value).map_err(|_| invalid_response())
 }
 
-async fn observation(o: Observation) -> Result<Value, ModelError> {
+async fn observation(policy: &ScopePolicy, o: Observation) -> Result<Value, ModelError> {
+    if policy.observation_blocked(&o).is_some() {
+        // Withhold the frame and window identity for blocked apps.
+        return Ok(json!({
+            "observation_id":o.observation_id, "bounds":o.bounds, "monitors":o.monitors,
+            "active_window":null, "pointer":o.pointer, "jpeg":"",
+            "blocked":true,
+            "note":"Screenshot withheld by MusaDesk scope policy: blocked app active."
+        }));
+    }
     let image = jpeg(o.frame, u32::MAX).await?;
     Ok(json!({
         "observation_id":o.observation_id, "bounds":o.bounds, "monitors":o.monitors,
@@ -149,18 +174,23 @@ impl Speech for Gateway {
 
 impl Brain for Gateway {
     fn open(&self, ctx: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
-        let inputs = input.then(|input| async move {
+        let policy = self.policy.clone();
+        let inputs = input.then(move |input| {
+            let policy = policy.clone();
+            async move {
             Ok(match input {
                 BrainInput::Text(text) => json!({"type":"text","text":text}),
                 BrainInput::Audio(pcm) => json!({"type":"audio","pcm":pcm}),
                 BrainInput::Observation {observation:o, scene_revision} => json!({
-                    "type":"observation","observation":observation(o).await?,"scene_revision":scene_revision
+                    "type":"observation","observation":observation(&policy,o).await?,"scene_revision":scene_revision
                 }),
                 BrainInput::ToolResult{command_id,result} => json!({
                     "type":"tool_result","command_id":command_id,"result":tool_result(result)
                 }),
             })
+            }
         }).boxed();
+        let policy = self.policy.clone();
         self.exchange(ctx, "/brain", inputs, |ctx, mut value| {
             Ok(match value["type"].as_str() {
                 Some("text_delta") => BrainEvent::TextDelta(read(value["text"].take())?),
@@ -182,6 +212,14 @@ impl Brain for Gateway {
                 _ => return Err(invalid_response()),
             })
         })
+        .map(move |event| {
+            let event = event?;
+            if let BrainEvent::Update { update, .. } = &event {
+                policy.check_update(update)?;
+            }
+            Ok(event)
+        })
+        .boxed()
     }
 }
 
@@ -192,10 +230,12 @@ impl Motor for Gateway {
         goal: MotorGoal,
         observations: Input<Observation>,
     ) -> Output<MotorEvent> {
+        let policy = self.policy.clone();
         let inputs = observations
             .then(move |o| {
                 let goal = goal.clone();
-                async move { Ok(json!({"goal":goal,"observation":observation(o).await?})) }
+                let policy = policy.clone();
+                async move { Ok(json!({"goal":goal,"observation":observation(&policy,o).await?})) }
             })
             .boxed();
         self.exchange(ctx, "/motor", inputs, |_, mut value| {
@@ -241,10 +281,11 @@ impl Motor for Gateway {
 
 impl Verify for Gateway {
     fn assess(&self, ctx: Ctx, check: Check) -> BoxFuture<'static, Result<Verdict, ModelError>> {
+        let policy = self.policy.clone();
         let inputs = stream::once(async move {
             let mut input = json!({
-                "before": observation(check.before).await?,
-                "after": observation(check.after).await?,
+                "before": observation(&policy, check.before).await?,
+                "after": observation(&policy, check.after).await?,
                 "expected_effect": check.expected_effect,
                 "stop_condition": check.stop_condition
             });

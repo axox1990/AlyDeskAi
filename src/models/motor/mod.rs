@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep_until};
 
 use super::{
     Ctx, Input, ModelError, Motor, MotorEvent, MotorGoal, MotorStatus, Output, ProfileConfig,
-    Target,
+    ScopePolicy, Target,
 };
 use crate::desktop::{NormPoint, Observation, Rect};
 
@@ -20,12 +20,26 @@ pub(super) mod vision;
 /// A query can also specify absolute desktop pixels as `{"bounds": Rect}`,
 /// or restrict an image request with `{"query": "...", "roi": Rect}`.
 pub fn build(profile: &ProfileConfig, api_key: Option<&str>) -> Result<Arc<dyn Motor>, ModelError> {
+    build_with_policy(profile, api_key, ScopePolicy::default())
+}
+
+pub fn build_with_policy(
+    profile: &ProfileConfig,
+    api_key: Option<&str>,
+    policy: ScopePolicy,
+) -> Result<Arc<dyn Motor>, ModelError> {
     match profile.adapter.as_str() {
-        "direct" => Ok(Arc::new(Grounder(None))),
-        "openai-grounding" => Ok(Arc::new(Grounder(Some(vision::Http::chat(
-            profile, api_key,
-        )?)))),
-        "vla-msgpack" => Ok(Arc::new(dexter::Dexter::new(profile, api_key)?)),
+        "direct" => Ok(Arc::new(Grounder {
+            client: None,
+            policy,
+        })),
+        "openai-grounding" => Ok(Arc::new(Grounder {
+            client: Some(vision::Http::chat(profile, api_key)?),
+            policy,
+        })),
+        "vla-msgpack" => Ok(Arc::new(dexter::Dexter::with_policy(
+            profile, api_key, policy,
+        )?)),
         other => Err(ModelError::Config(format!(
             "Unknown motor adapter: {other}"
         ))),
@@ -63,7 +77,10 @@ fn valid_point(point: NormPoint) -> bool {
 }
 
 #[derive(Clone)]
-struct Grounder(Option<vision::Http>);
+struct Grounder {
+    client: Option<vision::Http>,
+    policy: ScopePolicy,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +147,10 @@ impl Grounder {
         let Some(obs) = observations.next().await else {
             return Ok(missing());
         };
+        // Refuse to ground targets in a blocked app window (audit H3).
+        if self.policy.observation_blocked(&obs).is_some() {
+            return Ok(missing());
+        }
         let targets = match goal {
             MotorGoal::Locate { query }
             | MotorGoal::Move { query }
@@ -142,7 +163,7 @@ impl Grounder {
         for target in targets {
             let (point, bounds) = if let Some(location) = resolve_explicit(&target, obs.bounds)? {
                 location
-            } else if let (Some(client), Target::Query(query)) = (&self.0, target) {
+            } else if let (Some(client), Target::Query(query)) = (&self.client, target) {
                 let Some(location) = grounding::locate(client, &obs, &query).await? else {
                     return Ok(missing());
                 };
@@ -171,12 +192,12 @@ impl Motor for Grounder {
         observations: Input<Observation>,
     ) -> Output<MotorEvent> {
         telemetry::record(|trace| {
-            trace.adapter = Some(if self.0.is_some() {
+            trace.adapter = Some(if self.client.is_some() {
                 "openai-grounding"
             } else {
                 "direct"
             });
-            trace.model = self.0.as_ref().and_then(|client| client.model.clone());
+            trace.model = self.client.as_ref().and_then(|client| client.model.clone());
         });
         let grounder = self.clone();
         stream::once(async move {

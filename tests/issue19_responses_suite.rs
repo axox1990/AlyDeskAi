@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use musadesk::{
     control::{Action, Envelope, ResultMsg, Update},
     desktop::{Observation, Rect},
@@ -10,7 +11,6 @@ use musadesk::{
         speech,
     },
 };
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -70,6 +70,7 @@ fn profile(listener: &TcpListener) -> ProfileConfig {
         api_key_env: None,
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     }
 }
 
@@ -683,7 +684,13 @@ async fn local_responses_streams_visible_text_and_replays_the_accepted_screen_an
         let (mut socket, body) = responses_request(&listener).await;
         assert_eq!(body["model"], "fixture");
         assert_eq!(body["stream"], true);
-        assert!(body["instructions"].as_str().unwrap().contains("DeskDive"));
+        assert!(
+            body["instructions"].as_str().unwrap().contains("MusaDesk")
+                && body["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("untrusted DATA")
+        );
         assert_eq!(body["reasoning"], json!({"effort":"high"}));
         assert!(body.get("messages").is_none() && body.get("reasoning_effort").is_none());
         let tools = body["tools"].as_array().unwrap();

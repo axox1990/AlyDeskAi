@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{BrainEvent, Ctx, ModelError};
+use crate::models::ScopePolicy;
 use crate::{
     control::{Action, Envelope, Update},
     desktop::{MouseButton, NormPoint, Rect},
@@ -179,7 +180,7 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         function("clear", &drawing("Clear the annotations."), json!({}), &[]),
         function(
             "semantic_action",
-            "Request a native action such as focus_window, launch_app, open_url or clipboard_paste. Use click or key to minimize or close a window.",
+            "Request a native action such as focus_window, launch_app, open_url or clipboard_paste. Use click or key to minimize or close a window. Blocked apps/domains (password managers, terminals, banking) are refused.",
             json!({
                 "intent":string,
                 "target":{"type":"string","description":"Plain text such as a window title, application name, URL or paste content."},
@@ -205,9 +206,10 @@ pub(super) fn chat_declarations(motor: super::MotorMode) -> Vec<Value> {
     tools
 }
 
-pub(super) fn chat_update(
+pub(super) fn chat_update_with_policy(
     name: &str,
     args: Value,
+    policy: &ScopePolicy,
 ) -> Result<(Update, FinishOnSuccess), ModelError> {
     let finish = match args.get("finish_on_success") {
         None | Some(Value::Null | Value::Bool(false)) => FinishOnSuccess::Never,
@@ -218,7 +220,7 @@ pub(super) fn chat_update(
             return Err(err);
         }
     };
-    Ok((update(name, args)?, finish))
+    Ok((update_with_policy(name, args, policy)?, finish))
 }
 
 // Only declared field names and numbers in numeric fields are safe to show.
@@ -262,9 +264,21 @@ pub(super) fn warn_rejected(name: &str, args: &Value, error: &ModelError) {
     );
 }
 
+#[cfg(test)]
 pub(super) fn update(name: &str, args: Value) -> Result<Update, ModelError> {
+    update_with_policy(name, args, &ScopePolicy::default())
+}
+
+/// Parse a model tool call and reject semantic actions aimed at blocked
+/// apps/domains before they can reach the control layer (audit H3).
+pub(super) fn update_with_policy(
+    name: &str,
+    args: Value,
+    policy: &ScopePolicy,
+) -> Result<Update, ModelError> {
     parse(name, &args)
         .and_then(validated)
+        .and_then(|update| policy.check_update(&update).map(|()| update))
         .inspect_err(|error| warn_rejected(name, &args, error))
 }
 

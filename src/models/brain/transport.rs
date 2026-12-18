@@ -127,10 +127,22 @@ pub struct Transport {
     headers: HeaderMap,
 }
 
+/// Loopback hosts never leave this machine, so plaintext http/ws is allowed
+/// for local engines (Ollama, grounder, Dexter) and only for them (audit H6).
+pub(in crate::models) fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub fn parse_endpoint(endpoint: &str) -> Result<Url, ModelError> {
     let base =
         Url::parse(endpoint).map_err(|_| ModelError::Config("Invalid model endpoint".into()))?;
     if !matches!(base.scheme(), "http" | "https" | "ws" | "wss")
+        || base.host_str().is_none()
         || !base.username().is_empty()
         || base.password().is_some()
         || base.query().is_some()
@@ -138,6 +150,15 @@ pub fn parse_endpoint(endpoint: &str) -> Result<Url, ModelError> {
     {
         return Err(ModelError::Config(
             "Expected an HTTP or WebSocket base URL without credentials, query or fragment".into(),
+        ));
+    }
+    // Plaintext schemes would expose API keys, screenshots and audio on the
+    // wire. Require TLS for every non-loopback endpoint.
+    if matches!(base.scheme(), "http" | "ws") && !base.host_str().is_some_and(is_loopback_host) {
+        return Err(ModelError::Config(
+            "Plaintext http/ws model endpoints are only allowed on loopback; \
+             use https/wss for remote endpoints"
+                .into(),
         ));
     }
     Ok(base)
@@ -450,6 +471,33 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_endpoints_are_loopback_only() {
+        for ok in [
+            "https://api.example.com/v1",
+            "wss://api.example.com/ws",
+            "http://127.0.0.1:11434",
+            "http://localhost:8000/v1",
+            "ws://127.0.0.1:8765/ws",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(parse_endpoint(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://api.example.com/v1",
+            "ws://203.0.113.9/ws",
+            "http://192.168.1.10:11434",
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1?key=secret",
+            "ftp://api.example.com",
+        ] {
+            assert!(parse_endpoint(bad).is_err(), "{bad}");
+        }
+        assert!(is_loopback_host("127.0.0.2"));
+        assert!(!is_loopback_host("127.0.0.1.evil.example"));
+        assert!(!is_loopback_host("example.com"));
+    }
 
     #[test]
     fn debug_redacts_http_and_websocket_headers() {

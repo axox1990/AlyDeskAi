@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use musadesk::models::{Ctx, ProfileConfig, Speech, SpeechEvent, speech};
 use futures::{StreamExt, TryStreamExt, channel::mpsc::unbounded, stream};
+use musadesk::models::{Ctx, ProfileConfig, Speech, SpeechEvent, speech};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -29,6 +29,7 @@ async fn local_base() -> (Arc<dyn Speech>, TcpListener) {
         api_key_env: None,
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     };
     (speech::build(&profile, None).unwrap(), listener)
 }

@@ -1,3 +1,5 @@
+> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+
 <div align="center">
 
 <picture>
@@ -176,7 +178,6 @@ DeskDive 默认模式（`motor = "direct"`、`verify = "os"`）**不依赖 CUDA*
 | `desktop_act` | 下发单次键鼠/等待动作或语义更新（带 `envelope` 防止陈旧坐标误点，高危点击会停在 `Confirm`）。 |
 | `overlay_annotate` | 在桌面绘制点击穿透的高亮标注（`circle`、`box`、`arrow`、`label`），传空数组清空画布。 |
 | `session_status` | 读取当前会话状态与版本号。 |
-| `session_resume` | 显式恢复被暂停或停止的会话。 |
 | `session_stop` | 立刻停止自动化、释放按住的键鼠按键并清空音频队列。 |
 
 ---

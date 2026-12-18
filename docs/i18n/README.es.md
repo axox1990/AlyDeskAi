@@ -1,3 +1,5 @@
+> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+
 <div align="center">
 
 <picture>
@@ -180,7 +182,6 @@ El runtime predeterminado de DeskDive (`motor = "direct"`, `verify = "os"`) **no
 | `desktop_act` | Envía una acción de puntero/tecla/espera o actualización semántica (`envelope` bloquea coordenadas obsoletas; clics destructivos paran en `Confirm`). |
 | `overlay_annotate` | Dibuja resaltados transparentes al clic (`circle`, `box`, `arrow`, `label`) o limpia el lienzo con una lista vacía. |
 | `session_status` | Lee el estado de control actual (`Active`, `Paused`, `Reviewing`, etc.) y contadores de revisión. |
-| `session_resume` | Reanuda de forma explícita una sesión pausada o detenida. |
 | `session_stop` | Detiene la automatización, suelta teclas/botones presionados y limpia el audio pendiente al instante. |
 
 ---

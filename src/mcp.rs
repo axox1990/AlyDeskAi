@@ -1,5 +1,15 @@
 //! Line-delimited JSON-RPC. Only the transport writes to stdout.
-use std::collections::VecDeque;
+//!
+//! Safety boundaries (SECURITY-AUDIT.md H5): there is deliberately no
+//! `session_resume` tool — a physical stop/pause can only be undone locally
+//! at the HUD, never by an MCP client. Desktop actions require the envelope
+//! issued by a recent `desktop_observe` on this same connection; the server
+//! never fabricates an envelope for an action, so blind actions are refused.
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
@@ -30,6 +40,33 @@ pub enum McpError {
     Control(#[from] ControlError),
 }
 
+/// Largest accepted JSON-RPC line. Longer lines are discarded up to the
+/// newline and answered with an error, keeping the connection usable.
+const MAX_LINE_BYTES: usize = 1 << 20;
+/// An observation fences actions only while it is this fresh. After that the
+/// client must `desktop_observe` again: the screen may have changed on its
+/// own even though no owner action intervened.
+const MAX_OBSERVATION_AGE: Duration = Duration::from_secs(30);
+/// Bounds on a single action, so one call cannot queue hours of typing or
+/// an unbounded overlay (audit Low: unbounded MCP action sizes).
+const MAX_TEXT_BYTES: usize = 8 * 1024;
+const MAX_CHORD_KEYS: usize = 8;
+const MAX_KEY_BYTES: usize = 32;
+const MAX_SEMANTIC_BYTES: usize = 2 * 1024;
+const MAX_LABEL_BYTES: usize = 512;
+const MAX_SHAPES: usize = 64;
+const MAX_WAIT: Duration = Duration::from_secs(120);
+const MAX_ID_BYTES: usize = 256;
+
+/// What this connection has actually been shown. An action envelope is only
+/// honoured for the latest observation served here, while it is fresh.
+#[derive(Default)]
+struct McpState {
+    last_observation: Option<(u64, tokio::time::Instant)>,
+}
+
+type SharedState = Arc<Mutex<McpState>>;
+
 /// All desktop requests go through the owner. Stdout is reserved for JSON-RPC.
 pub async fn serve_stdio(control: ControlHandle) -> Result<(), McpError> {
     serve_rw(control, BufReader::new(io::stdin()), io::stdout()).await
@@ -53,35 +90,32 @@ pub async fn serve_rw(
     mut reader: impl AsyncBufRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
-    let mut line = Vec::new();
+    let state: SharedState = Arc::default();
+    let mut lines = LineReader::default();
     let mut queued = VecDeque::<Packet>::new();
     let mut eof = false;
     loop {
         let packet = match queued.pop_front() {
             Some(packet) => packet,
             None if eof => break,
-            None => {
-                if reader.read_until(b'\n', &mut line).await? == 0 {
-                    break;
-                }
-                decode(&mut line)
-            }
+            None => match lines.read_packet(&mut reader).await? {
+                Some(packet) => packet,
+                None => break,
+            },
         };
         // Keep ordinary requests and responses ordered. A stop must still reach
         // the owner while a slow action or capture is waiting on the same pipe.
-        let active = frame(&control, packet);
+        let active = frame(&control, &state, packet);
         tokio::pin!(active);
         let response = loop {
             tokio::select! {
                 biased;
                 response = &mut active => break response,
-                read = reader.read_until(b'\n', &mut line), if !eof && queued.len() < 32 => {
-                    if read? == 0 { eof = true; continue; }
-                    let mut next = decode(&mut line);
+                read = lines.read_packet(&mut reader), if !eof && queued.len() < 32 => {
+                    let Some(mut next) = read? else { eof = true; continue; };
                     if next.calls("session_stop")
-                        && !matches!(control.status().await?.state, SessionState::Paused | SessionState::Terminated | SessionState::Editing)
-                        && !queued.iter().any(|r| r.calls("session_resume")) {
-                        let Some(reply) = frame(&control, next).await else { continue; };
+                        && !matches!(control.status().await?.state, SessionState::Paused | SessionState::Terminated | SessionState::Editing) {
+                        let Some(reply) = frame(&control, &state, next).await else { continue; };
                         next = Packet::Response(reply);
                     }
                     queued.push_back(next);
@@ -96,6 +130,75 @@ pub async fn serve_rw(
         }
     }
     Ok(())
+}
+
+/// Cancel-safe capped line reader: progress lives in `self`, and bytes are
+/// consumed synchronously after each `fill_buf`, so dropping the future in
+/// `select!` (when the active request finishes first) loses nothing.
+#[derive(Default)]
+struct LineReader {
+    buf: Vec<u8>,
+    oversized: bool,
+}
+
+impl LineReader {
+    /// Next packet, or `None` at end of input. A final line without a
+    /// trailing newline is still delivered, as before.
+    async fn read_packet(
+        &mut self,
+        reader: &mut (impl AsyncBufRead + Unpin),
+    ) -> Result<Option<Packet>, McpError> {
+        loop {
+            let chunk = reader.fill_buf().await?;
+            if chunk.is_empty() {
+                // EOF.
+                if self.oversized {
+                    self.oversized = false;
+                    self.buf.clear();
+                    return Ok(Some(oversized_packet()));
+                }
+                if self.buf.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(decode(&mut self.buf)));
+            }
+            match chunk.iter().position(|byte| *byte == b'\n') {
+                Some(end) => {
+                    if !self.oversized {
+                        if self.buf.len() + end > MAX_LINE_BYTES {
+                            self.oversized = true;
+                        } else {
+                            self.buf.extend_from_slice(&chunk[..end]);
+                        }
+                    }
+                    reader.consume(end + 1);
+                    if self.oversized {
+                        self.oversized = false;
+                        self.buf.clear();
+                        return Ok(Some(oversized_packet()));
+                    }
+                    return Ok(Some(decode(&mut self.buf)));
+                }
+                None => {
+                    let len = chunk.len();
+                    if !self.oversized {
+                        if self.buf.len() + len > MAX_LINE_BYTES {
+                            self.oversized = true;
+                            self.buf.clear();
+                        } else {
+                            self.buf.extend_from_slice(chunk);
+                        }
+                    }
+                    reader.consume(len);
+                }
+            }
+        }
+    }
+}
+
+fn oversized_packet() -> Packet {
+    Packet::Response(json!({"jsonrpc":"2.0","id":null,
+        "error":error(-32600, format!("Request line exceeds {MAX_LINE_BYTES} bytes"))}))
 }
 
 fn decode(line: &mut Vec<u8>) -> Packet {
@@ -113,7 +216,7 @@ fn error(code: i32, message: impl Into<String>) -> Value {
     json!({"code": code, "message": message.into()})
 }
 
-async fn frame(control: &ControlHandle, packet: Packet) -> Option<Value> {
+async fn frame(control: &ControlHandle, state: &SharedState, packet: Packet) -> Option<Value> {
     let request = match packet {
         Packet::Request(request) => request,
         Packet::Response(response) => return Some(response),
@@ -129,14 +232,19 @@ async fn frame(control: &ControlHandle, packet: Packet) -> Option<Value> {
     // Notifications carry no id. In particular, never run a fire-and-forget mutation.
     let id = id?;
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let response = match dispatch(control, method?, params).await {
+    let response = match dispatch(control, state, method?, params).await {
         Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
         Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
     };
     Some(response)
 }
 
-async fn dispatch(control: &ControlHandle, method: &str, params: Value) -> Result<Value, Value> {
+async fn dispatch(
+    control: &ControlHandle,
+    state: &SharedState,
+    method: &str,
+    params: Value,
+) -> Result<Value, Value> {
     if !params.is_object() {
         return Err(error(-32602, "Invalid params"));
     }
@@ -153,7 +261,7 @@ async fn dispatch(control: &ControlHandle, method: &str, params: Value) -> Resul
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/call" => call(control, params).await,
+        "tools/call" => call(control, state, params).await,
         "tools/list" => Ok(json!({"tools":tools()})),
         _ => Err(error(-32601, "Method not found")),
     }
@@ -170,10 +278,14 @@ fn tools() -> Value {
         "properties":{"point":point,"query":text}});
     let rect = json!({"type":"object","required":["x","y","width","height"],
         "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":number,"height":number}});
+    // The envelope is issued by desktop_observe and must be passed back
+    // unchanged, observation_id included: actions without a recent
+    // observation on this connection are refused, never fenced by a
+    // server-fabricated envelope.
     let envelope = json!({
-        "type":"object","required":["session_id","generation_id","seq","command_id","scene_revision"],
+        "type":"object","required":["session_id","generation_id","seq","command_id","observation_id","scene_revision"],
         "properties":{"session_id":text,"generation_id":number,"seq":number,"command_id":text,
-            "observation_id":{"type":["integer","null"]},"scene_revision":number}
+            "observation_id":number,"scene_revision":number}
     });
     let circle = json!({"type":"object","required":["center","radius_px"],"properties":{"center":point,"radius_px":{"type":"number","exclusiveMinimum":0}}});
     let box_shape = json!({"type":"object","required":["bounds"],"properties":{"bounds":rect}});
@@ -194,8 +306,8 @@ fn tools() -> Value {
         "maxProperties":1,
         "additionalProperties":false,
         "properties":{
-            "text":{"type":"string","description":"Type literal text via Unicode injection; this is not a physical key press, so pages may see an empty KeyboardEvent.code. For a real key press (games, shortcut handlers), use key with a single-character chord instead."},
-            "key":{"type":"object","description":"Press a real key chord, e.g. {\"chord\":[\"Down\"]} or {\"chord\":[\"s\"]} for a single printable character as a virtual-key press.","required":["chord"],"properties":{"chord":{"type":"array","items":text,"minItems":1}}},
+            "text":{"type":"string","maxLength":MAX_TEXT_BYTES,"description":"Type literal text via Unicode injection; this is not a physical key press, so pages may see an empty KeyboardEvent.code. For a real key press (games, shortcut handlers), use key with a single-character chord instead."},
+            "key":{"type":"object","description":"Press a real key chord, e.g. {\"chord\":[\"Down\"]} or {\"chord\":[\"s\"]} for a single printable character as a virtual-key press.","required":["chord"],"properties":{"chord":{"type":"array","items":{"type":"string","maxLength":MAX_KEY_BYTES},"minItems":1,"maxItems":MAX_CHORD_KEYS}}},
             "click":{"type":"object","required":["target","button","count"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":255}}},
             "move":{"type":"object","required":["target"],"properties":{"target":target}},
             "drag":{"type":"object","required":["from","to"],"properties":{"from":target,"to":target}},
@@ -215,13 +327,12 @@ fn tools() -> Value {
     json!([
         {"name":"desktop_observe","description":"Capture a PNG and source display geometry without the HUD.","inputSchema":{
             "type":"object","additionalProperties":false,"properties":{"monitor_id":{"type":"string","minLength":1},"max_size":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2}}}},
-        {"name":"desktop_act","description":"Submit one action or semantic update (provide either action or update, not both). Pass the observed envelope to fence stale actions. Destructive actions require local confirmation.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"action":action,"update":update},"additionalProperties":false}},
-        {"name":"overlay_annotate","description":"Append shapes on the captured desktop. An empty list clears the canvas.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
+        {"name":"desktop_act","description":"Submit one action or semantic update (provide either action or update, not both). The envelope from the latest desktop_observe on this connection is required and must be fresh (re-observe after each action and when refused as stale); blind actions without an observation are refused. Destructive actions require local confirmation.","inputSchema":{
+            "type":"object","properties":{"envelope":envelope,"action":action,"update":update},"required":["envelope"],"additionalProperties":false}},
+        {"name":"overlay_annotate","description":"Append shapes on the captured desktop. An empty list clears the canvas. Requires the fresh envelope from the latest desktop_observe on this connection.","inputSchema":{
+            "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape,"maxItems":MAX_SHAPES}},"required":["envelope","shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
-        {"name":"session_resume","description":"Explicitly resume a paused or stopped session.","inputSchema":empty},
-        {"name":"session_stop","description":"Stop automation, release held input and flush audio.","inputSchema":empty}
+        {"name":"session_stop","description":"Stop automation, release held input and flush audio. A stopped or paused session can only be resumed locally at the HUD; no MCP tool can resume it.","inputSchema":empty}
     ])
 }
 
@@ -289,6 +400,8 @@ fn tool_result(data: Value, failed: bool) -> Value {
     })
 }
 
+/// Envelope issued with an observation for the client to pass back. Never
+/// used to fence an action the client did not observe first.
 fn envelope(status: &ControlStatus) -> Envelope {
     Envelope {
         session_id: status.session_id.clone(),
@@ -300,7 +413,85 @@ fn envelope(status: &ControlStatus) -> Envelope {
     }
 }
 
-async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
+/// Require the envelope from a recent observation on this connection.
+/// Fresh means: present, carrying an observation_id, that id is both the
+/// owner's latest observation and the latest one served here, and it was
+/// served within `MAX_OBSERVATION_AGE`. Anything else is refused so the
+/// client re-observes instead of acting blind or on a stale screen.
+fn require_fresh_envelope(
+    state: &SharedState,
+    status: &ControlStatus,
+    envelope: Option<Envelope>,
+) -> Result<Envelope, Value> {
+    let envelope = envelope.ok_or_else(|| {
+        error(
+            -32602,
+            "envelope required: call desktop_observe first and pass its envelope unchanged",
+        )
+    })?;
+    if envelope.session_id.len() > MAX_ID_BYTES || envelope.command_id.len() > MAX_ID_BYTES {
+        return Err(error(-32602, "envelope identifiers too long"));
+    }
+    let observation_id = envelope.observation_id.ok_or_else(|| {
+        error(
+            -32602,
+            "envelope.observation_id required: call desktop_observe first and pass its envelope unchanged",
+        )
+    })?;
+    let served = state.lock().unwrap().last_observation;
+    let fresh_here = matches!(served, Some((id, at))
+        if id == observation_id && at.elapsed() <= MAX_OBSERVATION_AGE);
+    if !fresh_here || status.observation_id != Some(observation_id) {
+        return Err(error(
+            -32002,
+            "stale observation: call desktop_observe again and act on its fresh envelope",
+        ));
+    }
+    Ok(envelope)
+}
+
+/// Bound one action/update so a single call cannot queue unbounded work.
+fn validate_update(update: &Update) -> Result<(), Value> {
+    fn too_large(what: &str) -> Value {
+        error(-32602, format!("{what} exceeds the MCP size limit"))
+    }
+    match update {
+        Update::Ready(action) => match action {
+            Action::Text(text) if text.len() > MAX_TEXT_BYTES => Err(too_large("text")),
+            Action::Key { chord }
+                if chord.len() > MAX_CHORD_KEYS
+                    || chord.iter().any(|key| key.len() > MAX_KEY_BYTES) =>
+            {
+                Err(too_large("key chord"))
+            }
+            Action::Wait(duration) if *duration > MAX_WAIT => Err(too_large("wait")),
+            Action::Label { text, .. } if text.len() > MAX_LABEL_BYTES => {
+                Err(too_large("label text"))
+            }
+            _ => Ok(()),
+        },
+        Update::SemanticAction {
+            intent,
+            target,
+            expected_effect,
+        } if intent.len() > MAX_SEMANTIC_BYTES
+            || target.len() > MAX_SEMANTIC_BYTES
+            || expected_effect.len() > MAX_SEMANTIC_BYTES =>
+        {
+            Err(too_large("semantic action"))
+        }
+        Update::SceneDelta { changes, .. } if changes.len() > MAX_SHAPES => {
+            Err(too_large("shapes"))
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn call(
+    control: &ControlHandle,
+    state: &SharedState,
+    request: Value,
+) -> Result<Value, Value> {
     let name = request["name"]
         .as_str()
         .ok_or_else(|| error(-32602, "Expected a tool name"))?;
@@ -312,21 +503,40 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
         return Err(error(-32602, "Expected an arguments object"));
     }
     match name {
-        "session_status" | "session_stop" | "session_resume" => {
+        // No session_resume: undoing a physical stop/pause is local-HUD only.
+        "session_status" | "session_stop" => {
             if args != json!({}) {
                 return Err(error(-32602, "This tool takes no arguments"));
             }
             if name == "session_stop" {
                 control.stop().await.map_err(control_error)?;
             }
-            if name == "session_resume" {
-                control.resume().await.map_err(control_error)?;
-            }
             let status = control.status().await.map_err(control_error)?;
             return Ok(tool_result(json!(status), false));
         }
         "desktop_observe" | "desktop_act" | "overlay_annotate" => {}
         _ => return Err(error(-32602, "Unknown tool")),
+    }
+
+    // Parse desktop_act first: stopping must never wait on an envelope or a
+    // blocked state, so a stop action goes straight to the owner halt.
+    let mut act = None;
+    if name == "desktop_act" {
+        let parsed: Act = params(args.clone())?;
+        let update = match (parsed.action, parsed.update) {
+            (Some(action), None) => Update::Ready(action),
+            (None, Some(update @ (Update::Ready(_) | Update::SemanticAction { .. }))) => update,
+            _ => return Err(error(-32602, "Provide one action or semantic update")),
+        };
+        if matches!(update, Update::Ready(Action::Stop)) {
+            control.stop().await.map_err(control_error)?;
+            let status = control.status().await.map_err(control_error)?;
+            return Ok(tool_result(
+                json!({"status":"executed","state":status.state}),
+                false,
+            ));
+        }
+        act = Some((parsed.envelope, update));
     }
 
     let status = control.status().await.map_err(control_error)?;
@@ -337,34 +547,39 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
         "desktop_observe" => {
             let capture = capture_params(args)?;
             let observation = control.observe(capture).await.map_err(control_error)?;
+            state.lock().unwrap().last_observation =
+                Some((observation.observation_id, tokio::time::Instant::now()));
             return screenshot(envelope(&status), observation).await;
         }
         "desktop_act" => {
-            let act: Act = params(args)?;
-            let update = match (act.action, act.update) {
-                (Some(action), None) => Update::Ready(action),
-                (None, Some(update @ (Update::Ready(_) | Update::SemanticAction { .. }))) => update,
-                _ => return Err(error(-32602, "Provide one action or semantic update")),
-            };
-            (act.envelope.unwrap_or_else(|| envelope(&status)), update)
+            let (envelope, update) = act.expect("desktop_act parsed above");
+            validate_update(&update)?;
+            (require_fresh_envelope(state, &status, envelope)?, update)
         }
         _ => {
             let annotation: Annotate = params(args)?;
-            let header = annotation.envelope.unwrap_or_else(|| envelope(&status));
+            let header = require_fresh_envelope(state, &status, annotation.envelope)?;
             let base_revision = annotation.base_revision.unwrap_or(header.scene_revision);
-            (
-                header,
-                Update::SceneDelta {
-                    base_revision,
-                    changes: annotation.shapes,
-                },
-            )
+            let update = Update::SceneDelta {
+                base_revision,
+                changes: annotation.shapes,
+            };
+            validate_update(&update)?;
+            (header, update)
         }
     };
     let outcome = control
         .submit(header, update)
         .await
         .map_err(control_error)?;
+    // An executed action changes the screen the observation described, so
+    // it cannot fence another action: the client must re-observe. (Annotate
+    // is already fenced by the scene-revision bump.)
+    if name == "desktop_act"
+        && matches!(outcome, ResultMsg::Executed { .. } | ResultMsg::Verified(_))
+    {
+        state.lock().unwrap().last_observation = None;
+    }
     let data = match outcome {
         ResultMsg::Executed { receipt, timings } => json!({
             "status":"executed", "observation_id":receipt.observation_id,
@@ -514,5 +729,126 @@ mod tests {
             matches!(args.update, Some(Update::SemanticAction { target, .. }) if target == "Notes")
         );
         assert!(params::<Act>(json!({"update":update, "confirm":true})).is_err());
+    }
+
+    #[test]
+    fn no_resume_tool_and_actions_require_an_envelope() {
+        let list = tools();
+        let names: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&"session_resume"), "{names:?}");
+        for name in ["desktop_act", "overlay_annotate"] {
+            let tool = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            let required = tool["inputSchema"]["required"].as_array().unwrap();
+            assert!(required.iter().any(|field| field == "envelope"), "{name}");
+        }
+    }
+
+    fn status_with_observation(observation_id: Option<u64>) -> ControlStatus {
+        ControlStatus {
+            state: SessionState::Ready,
+            session_id: "s".into(),
+            generation_id: 1,
+            scene_revision: 0,
+            observation_id,
+            next_seq: 1,
+            review_id: None,
+        }
+    }
+
+    fn envelope_with_observation(observation_id: Option<u64>) -> Envelope {
+        Envelope {
+            session_id: "s".into(),
+            generation_id: 1,
+            seq: 1,
+            command_id: "c".into(),
+            observation_id,
+            scene_revision: 0,
+        }
+    }
+
+    #[test]
+    fn fresh_envelope_must_be_observed_here_recently_and_still_latest() {
+        let state: SharedState = Arc::default();
+        let status = status_with_observation(Some(7));
+        // No envelope, and envelope without an observation: refused.
+        assert_eq!(
+            require_fresh_envelope(&state, &status, None).unwrap_err()["code"],
+            -32602
+        );
+        assert_eq!(
+            require_fresh_envelope(&state, &status, Some(envelope_with_observation(None)))
+                .unwrap_err()["code"],
+            -32602
+        );
+        // Fabricated id never served on this connection: stale.
+        assert_eq!(
+            require_fresh_envelope(&state, &status, Some(envelope_with_observation(Some(7))))
+                .unwrap_err()["code"],
+            -32002
+        );
+        // Served here just now and still the owner's latest: accepted.
+        state.lock().unwrap().last_observation = Some((7, tokio::time::Instant::now()));
+        assert!(
+            require_fresh_envelope(&state, &status, Some(envelope_with_observation(Some(7))))
+                .is_ok()
+        );
+        // Owner has since observed something else: stale.
+        assert_eq!(
+            require_fresh_envelope(
+                &state,
+                &status_with_observation(Some(8)),
+                Some(envelope_with_observation(Some(7)))
+            )
+            .unwrap_err()["code"],
+            -32002
+        );
+        // Served here but too long ago: stale.
+        state.lock().unwrap().last_observation = Some((
+            7,
+            tokio::time::Instant::now() - MAX_OBSERVATION_AGE - Duration::from_secs(1),
+        ));
+        assert_eq!(
+            require_fresh_envelope(&state, &status, Some(envelope_with_observation(Some(7))))
+                .unwrap_err()["code"],
+            -32002
+        );
+    }
+
+    #[test]
+    fn action_sizes_are_capped() {
+        assert!(validate_update(&Update::Ready(Action::Text("x".repeat(MAX_TEXT_BYTES)))).is_ok());
+        assert!(
+            validate_update(&Update::Ready(Action::Text("x".repeat(MAX_TEXT_BYTES + 1)))).is_err()
+        );
+        assert!(
+            validate_update(&Update::Ready(Action::Key {
+                chord: vec!["a".into(); MAX_CHORD_KEYS + 1],
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_update(&Update::Ready(Action::Wait(
+                MAX_WAIT + Duration::from_secs(1)
+            )))
+            .is_err()
+        );
+        assert!(
+            validate_update(&Update::SemanticAction {
+                intent: "open_url".into(),
+                target: "x".repeat(MAX_SEMANTIC_BYTES + 1),
+                expected_effect: "y".into(),
+            })
+            .is_err()
+        );
     }
 }

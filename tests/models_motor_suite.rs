@@ -2,12 +2,12 @@
 mod fixture;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use fixture::{ctx, observation, profile, ws};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use musadesk::{
     desktop::{MouseButton, NormPoint, Observation, PointerState, Rect},
     models::{ModelError, Motor, MotorEvent, MotorGoal, MotorStatus, Target, motor},
 };
-use fixture::{ctx, observation, profile, ws};
-use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -173,7 +173,7 @@ async fn openai_grounder_maps_pixels_and_normalized_boxes_back_to_the_display() 
                 .contains("authorization: bearer test-token")
         );
         assert_eq!(request.body["model"], "Holo-3.1");
-        let content = &request.body["messages"][0]["content"];
+        let content = &request.body["messages"][1]["content"];
         assert!(content[0]["text"].as_str().unwrap().contains("Downloads"));
         let data = content[1]["image_url"]["url"].as_str().unwrap();
         let png = STANDARD
@@ -202,7 +202,7 @@ async fn grounding_limits_the_image_to_an_explicit_roi_and_maps_back_to_source_p
         })
     );
     let requests = requests.await.unwrap();
-    let content = &requests[0].body["messages"][0]["content"];
+    let content = &requests[0].body["messages"][1]["content"];
     let data = content[1]["image_url"]["url"].as_str().unwrap();
     let png = STANDARD
         .decode(data.strip_prefix("data:image/png;base64,").unwrap())
@@ -248,7 +248,7 @@ async fn oversized_frame_is_reduced_and_missing_or_invalid_targets_do_not_move()
         assert!(events.next().await.is_none());
     }
     let requests = requests.await.unwrap();
-    let data = requests[0].body["messages"][0]["content"][1]["image_url"]["url"]
+    let data = requests[0].body["messages"][1]["content"][1]["image_url"]["url"]
         .as_str()
         .unwrap();
     let png = STANDARD

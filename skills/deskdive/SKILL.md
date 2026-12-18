@@ -3,6 +3,8 @@ name: deskdive
 description: Install DeskDive, check desktop and model readiness, and wire DeskDive MCP tools into Claude Code, Codex, Cursor, or OpenCode without changing existing provider settings.
 ---
 
+> **MusaDesk fork notice:** Inherited from upstream DeskDive. Do not download/install upstream binaries; build MusaDesk from this fork (`cargo build --release --locked`) and use the `musadesk` binary. Headless requires `--headless-i-understand-the-risk`; MCP has no session_resume.
+
 # DeskDive Setup and MCP Integration
 
 Install the single-binary `deskdive` runtime, verify host readiness with `deskdive doctor --json`, and print a non-destructive stdio MCP configuration for your coding agent host.

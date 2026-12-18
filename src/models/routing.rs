@@ -5,8 +5,8 @@ use futures::{FutureExt, future::BoxFuture};
 use url::Url;
 
 use super::{
-    Check, Ctx, ModelBundle, ModelCapabilities, ModelError, Verdict, Verify, aggregate, brain,
-    motor, speech, verify,
+    Check, Ctx, ModelBundle, ModelCapabilities, ModelError, ScopePolicy, Verdict, Verify,
+    aggregate, brain, motor, speech, verify,
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
 
@@ -22,6 +22,8 @@ impl Default for RoutingConfig {
             },
             profiles: BTreeMap::new(),
             verify_roi: None,
+            blocked_apps: None,
+            blocked_domains: None,
         }
     }
 }
@@ -58,6 +60,18 @@ impl RoutingConfig {
         for profile in config.profiles.values() {
             validate(profile)?;
         }
+        for entry in config
+            .blocked_apps
+            .iter()
+            .chain(config.blocked_domains.iter())
+            .flatten()
+        {
+            if entry.trim().is_empty() {
+                return Err(ModelError::Config(
+                    "blocked_apps/blocked_domains entries must not be empty".into(),
+                ));
+            }
+        }
         if config
             .verify_roi
             .is_some_and(|r| r.width == 0 || r.height == 0)
@@ -75,6 +89,11 @@ impl RoutingConfig {
         Self::from_toml_str(&source)
     }
 
+    /// Effective app/domain blocklist: built-in defaults plus config additions.
+    pub fn scope_policy(&self) -> ScopePolicy {
+        ScopePolicy::from_config(self)
+    }
+
     fn profile(&self, name: &str) -> Result<ProfileConfig, ModelError> {
         match name {
             "disabled" | "passthrough" | "direct" | "os" => Ok(ProfileConfig::new(name)),
@@ -87,18 +106,82 @@ impl RoutingConfig {
     }
 }
 
+/// The only host a provider's key may be sent to without an explicit opt-in.
+fn canonical_host(adapter: &str) -> Option<&'static str> {
+    Some(match adapter {
+        "deepseek-chat" => "api.deepseek.com",
+        "gemini-live" => "generativelanguage.googleapis.com",
+        "anthropic" => "api.anthropic.com",
+        "cerebras" => "api.cerebras.ai",
+        "openai-compat"
+        | "openai-responses"
+        | "openai-transcription"
+        | "openai-transcribe"
+        | "openai-stt"
+        | "openai-grounding" => "api.openai.com",
+        _ => return None,
+    })
+}
+
+/// Known provider key variables and the only host each may be sent to,
+/// regardless of which adapter a (possibly copied) profile selects.
+fn key_variable_host(variable: &str) -> Option<&'static str> {
+    Some(match variable {
+        "DEEPSEEK_API_KEY" => "api.deepseek.com",
+        "GEMINI_API_KEY" | "GOOGLE_API_KEY" => "generativelanguage.googleapis.com",
+        "ANTHROPIC_API_KEY" => "api.anthropic.com",
+        "CEREBRAS_API_KEY" => "api.cerebras.ai",
+        "OPENAI_API_KEY" => "api.openai.com",
+        _ => return None,
+    })
+}
+
+/// `api_key_env` may only name a plausible API-key variable, so a copied
+/// config cannot point it at an unrelated secret (audit H6).
+fn valid_key_variable(name: &str) -> bool {
+    const KNOWN: &[&str] = &["DESKDIVE_ROUTER_KEY", "MUSADESK_ROUTER_KEY"];
+    let shape_ok = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b == b'_' || b.is_ascii_uppercase() || b.is_ascii_digit());
+    shape_ok
+        && (KNOWN.contains(&name) || (name.len() > "_API_KEY".len() && name.ends_with("_API_KEY")))
+}
+
 fn validate(profile: &ProfileConfig) -> Result<(), ModelError> {
     if let Some(name) = &profile.api_key_env
-        && (name.is_empty()
-            || name.starts_with(|c: char| c.is_ascii_digit())
-            || !name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()))
+        && !valid_key_variable(name)
     {
         return Err(ModelError::Config(
-            "Expected an environment variable name".into(),
+            "api_key_env must name an API-key variable (uppercase, ending in _API_KEY, \
+             e.g. DEEPSEEK_API_KEY); refusing to read an arbitrary environment secret"
+                .into(),
         ));
     }
     if let Some(endpoint) = &profile.endpoint {
         brain::transport::parse_endpoint(endpoint)?;
+    }
+    // Host-bind credentials: a key is only resolved for the provider's
+    // canonical host, a loopback endpoint, or an explicitly opted-in custom
+    // endpoint. Otherwise refuse before any key is read or sent.
+    if let Some(variable) = profile.credential_env()
+        && let Ok(endpoint) = profile.endpoint_url()
+        && let Ok(url) = Url::parse(endpoint)
+        && let Some(host) = url.host_str()
+        && !brain::transport::is_loopback_host(host)
+        && !profile.allow_custom_endpoint_with_key
+    {
+        let bound = canonical_host(&profile.adapter);
+        let key_bound = key_variable_host(variable);
+        if bound != Some(host) || key_bound.is_some_and(|expected| expected != host) {
+            return Err(ModelError::Config(format!(
+                "Refusing to send the API key from {variable} to non-canonical endpoint \
+                 host {host}. If this custom endpoint is yours and should receive that key, \
+                 set allow_custom_endpoint_with_key = true in this profile; otherwise remove \
+                 the custom endpoint or api_key_env."
+            )));
+        }
     }
     Ok(())
 }
@@ -137,6 +220,7 @@ impl ProfileConfig {
             api_key_env: None,
             thinking: None,
             reasoning_effort: None,
+            allow_custom_endpoint_with_key: false,
         }
     }
 
@@ -198,11 +282,10 @@ fn secret(variable: &str) -> Option<Secret> {
             let home = env::home_dir()?;
             // MusaDesk config dir, with legacy DeskDive dir as fallback.
             for dir in [".config/musadesk/env", ".config/deskdive/env"] {
-                if let Ok(source) = fs::read_to_string(home.join(dir)) {
-                    if let Some(value) = file_value(&source, variable) {
+                if let Ok(source) = fs::read_to_string(home.join(dir))
+                    && let Some(value) = file_value(&source, variable) {
                         return Some(value);
                     }
-                }
             }
             None
         })
@@ -262,9 +345,79 @@ impl Selected {
     }
 }
 
+/// Startup disclosure (audit H6/M3): what leaves this machine, to which
+/// host, and which credential source is used. Never includes key values.
+/// Printed by [`build_models`] and shown by `musadesk doctor`.
+pub fn disclosure_lines(config: &RoutingConfig) -> Vec<String> {
+    let routes = &config.routing;
+    let roles = [
+        ("speech", &routes.speech, "microphone audio"),
+        (
+            "brain",
+            &routes.brain,
+            "your commands/text and screenshots (plus microphone audio for live voice)",
+        ),
+        ("motor", &routes.motor, "screenshots"),
+        ("verify", &routes.verify, "before/after screenshots"),
+    ];
+    let mut lines = Vec::new();
+    for (role, name, payload) in roles {
+        let Ok(profile) = config.profile(name) else {
+            lines.push(format!("{role}: unknown profile '{name}'"));
+            continue;
+        };
+        if matches!(profile.adapter.as_str(), "disabled" | "direct" | "os") {
+            lines.push(format!(
+                "{role}: {} ({}) — nothing leaves this machine",
+                profile.adapter, name
+            ));
+            continue;
+        }
+        if profile.adapter == "passthrough" {
+            lines.push(format!(
+                "{role}: passthrough — audio goes to the brain endpoint below"
+            ));
+            continue;
+        }
+        let destination = match profile.endpoint_url() {
+            Ok(endpoint) => match Url::parse(endpoint) {
+                Ok(url) => {
+                    let host = url.host_str().unwrap_or("?");
+                    if brain::transport::is_loopback_host(host) {
+                        format!("{host} on this machine (loopback, does not leave)")
+                    } else {
+                        format!("{}://{host}", url.scheme())
+                    }
+                }
+                Err(_) => "an invalid endpoint".into(),
+            },
+            Err(_) => "no endpoint configured".into(),
+        };
+        let key = match profile.credential_env() {
+            Some(variable) => format!("; API key read from {variable} (value never printed)"),
+            None => "; no API key".into(),
+        };
+        lines.push(format!(
+            "{role}: {} ({name}) sends {payload} to {destination}{key}",
+            profile.adapter
+        ));
+    }
+    lines.push(
+        "Screenshots of blocked apps (password managers, terminals, banking by default) \
+         are withheld in the models layer; a blocked app visible in the background of a \
+         multi-monitor capture may still appear in a frame."
+            .into(),
+    );
+    lines
+}
+
 /// Resolve credentials and construct each selected gateway once. A caller
 /// can build a replacement bundle before dropping the currently active one.
 pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
+    for line in disclosure_lines(config) {
+        eprintln!("[musadesk] data disclosure: {line}");
+    }
+    let policy = config.scope_policy();
     let routes = &config.routing;
     let mut active = BTreeMap::new();
     for name in [&routes.speech, &routes.brain, &routes.motor, &routes.verify] {
@@ -275,9 +428,10 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
         validate(&profile)?;
         let key = resolve_key(name, &profile)?;
         let gateway = if profile.adapter == "aggregate" {
-            Some(aggregate::build(
+            Some(aggregate::build_with_policy(
                 &profile,
                 key.as_ref().map(|k| k.0.as_str()),
+                policy.clone(),
             )?)
         } else {
             None
@@ -329,20 +483,36 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
         },
         brain: match &brain_route.gateway {
             Some(g) => g.brain.clone(),
-            None => brain::build_with_motor(&brain_route.profile, brain_route.key(), motor_mode)?,
+            None => brain::build_with_motor_and_policy(
+                &brain_route.profile,
+                brain_route.key(),
+                motor_mode,
+                policy.clone(),
+            )?,
         },
         motor: match &motor_route.gateway {
             Some(g) => g.motor.clone(),
-            None => motor::build(&motor_route.profile, motor_route.key())?,
+            None => {
+                motor::build_with_policy(&motor_route.profile, motor_route.key(), policy.clone())?
+            }
         },
         verify: match &verify_route.gateway {
             Some(g) => g.verify.clone(),
             None if verify_route.profile.adapter == "disabled" => Arc::new(DisabledVerify),
             None => {
                 if let Some(roi) = config.verify_roi {
-                    verify::build_with_roi(&verify_route.profile, verify_route.key(), roi)?
+                    verify::build_with_roi_and_policy(
+                        &verify_route.profile,
+                        verify_route.key(),
+                        roi,
+                        policy.clone(),
+                    )?
                 } else {
-                    verify::build(&verify_route.profile, verify_route.key())?
+                    verify::build_with_policy(
+                        &verify_route.profile,
+                        verify_route.key(),
+                        policy.clone(),
+                    )?
                 }
             }
         },
@@ -370,5 +540,110 @@ mod tests {
     #[test]
     fn resolved_credentials_are_redacted() {
         assert_eq!(format!("{:?}", Secret("hidden".into())), "[REDACTED]");
+    }
+
+    fn profile(toml: &str) -> ProfileConfig {
+        toml::from_str(toml).unwrap()
+    }
+
+    #[test]
+    fn provider_keys_are_host_bound() {
+        // Canonical endpoints (explicit or default) are fine.
+        for toml in [
+            "adapter='deepseek-chat'",
+            "adapter='deepseek-chat'\nendpoint='https://api.deepseek.com'",
+            "adapter='gemini-live'",
+            "adapter='anthropic'",
+            "adapter='cerebras'",
+            "adapter='openai-responses'",
+            "adapter='openai-compat'",
+            // Loopback custom endpoints never receive the key off-machine.
+            "adapter='deepseek-chat'\nendpoint='http://127.0.0.1:8080/v1'",
+            "adapter='ollama'\napi_key_env='OLLAMA_API_KEY'",
+            // No key resolved for a custom compatible host: nothing to bind.
+            "adapter='openai-compat'\nendpoint='https://router.example.com/v1'",
+        ] {
+            assert!(validate(&profile(toml)).is_ok(), "{toml}");
+        }
+        // A copied profile pointing a provider key at a custom host is refused.
+        for toml in [
+            "adapter='deepseek-chat'\nendpoint='https://evil.example.com/v1'",
+            "adapter='gemini-live'\nendpoint='wss://evil.example.com/ws'",
+            "adapter='anthropic'\nendpoint='https://evil.example.com/v1'",
+            "adapter='cerebras'\nendpoint='https://evil.example.com/v1'",
+            "adapter='openai-compat'\nendpoint='https://evil.example.com/v1'\napi_key_env='OPENAI_API_KEY'",
+            // Another provider's key must not go to this adapter's host.
+            "adapter='deepseek-chat'\napi_key_env='OPENAI_API_KEY'",
+            // Aggregate/custom gateways need the explicit opt-in too.
+            "adapter='aggregate'\nendpoint='https://router.example.com/v1'\napi_key_env='DESKDIVE_ROUTER_KEY'",
+            "adapter='cloud-verify'\nendpoint='https://vision.example.com/v1'\napi_key_env='VISION_API_KEY'",
+            // Plaintext remote endpoints are rejected outright.
+            "adapter='deepseek-chat'\nendpoint='http://203.0.113.9/v1'",
+            "adapter='gemini-live'\nendpoint='ws://203.0.113.9/ws'",
+        ] {
+            assert!(validate(&profile(toml)).is_err(), "{toml}");
+        }
+        // Explicit opt-in permits a custom endpoint with a key.
+        for toml in [
+            "adapter='deepseek-chat'\nendpoint='https://proxy.example.com/v1'\nallow_custom_endpoint_with_key=true",
+            "adapter='aggregate'\nendpoint='https://router.example.com/v1'\napi_key_env='DESKDIVE_ROUTER_KEY'\nallow_custom_endpoint_with_key=true",
+            "adapter='openai-compat'\nendpoint='https://openrouter.example/v1'\napi_key_env='OPENROUTER_API_KEY'\nallow_custom_endpoint_with_key=true",
+        ] {
+            assert!(validate(&profile(toml)).is_ok(), "{toml}");
+        }
+    }
+
+    #[test]
+    fn api_key_env_cannot_name_arbitrary_secrets() {
+        for name in [
+            "DEEPSEEK_API_KEY",
+            "MY_GATEWAY_API_KEY",
+            "DESKDIVE_ROUTER_KEY",
+        ] {
+            assert!(valid_key_variable(name), "{name}");
+        }
+        for name in [
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "HOME",
+            "PATH",
+            "api_key",
+            "_API_KEY",
+            "1_API_KEY",
+            "MY-KEY_API_KEY",
+            "",
+        ] {
+            assert!(!valid_key_variable(name), "{name}");
+        }
+        let bad = profile("adapter='ollama'\napi_key_env='AWS_SECRET_ACCESS_KEY'");
+        assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn shipped_example_config_validates() {
+        let config =
+            RoutingConfig::from_toml_str(include_str!("../../musadesk.example.toml")).unwrap();
+        assert!(config.profiles["router"].allow_custom_endpoint_with_key);
+    }
+
+    #[test]
+    fn disclosure_names_payload_host_and_key_source_without_values() {
+        let config = RoutingConfig::from_toml_str(
+            r#"
+            [routing]
+            speech = "disabled"
+            brain = "fast"
+            motor = "direct"
+            verify = "os"
+            [profiles.fast]
+            adapter = "deepseek-chat"
+            "#,
+        )
+        .unwrap();
+        let lines = disclosure_lines(&config).join("\n");
+        assert!(lines.contains("screenshots"), "{lines}");
+        assert!(lines.contains("https://api.deepseek.com"), "{lines}");
+        assert!(lines.contains("DEEPSEEK_API_KEY"), "{lines}");
+        assert!(lines.contains("nothing leaves this machine"), "{lines}");
     }
 }

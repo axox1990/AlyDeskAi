@@ -19,7 +19,7 @@ use url::Url;
 
 use super::{
     Ctx, Input, ModelError, Motor, MotorEvent, MotorGoal, MotorStatus, Observation, Output,
-    ProfileConfig, Target, cancellable, telemetry, valid_point,
+    ProfileConfig, ScopePolicy, Target, cancellable, telemetry, valid_point,
 };
 use crate::desktop::{NormPoint, PointerState};
 use crate::models::TimedPointerState;
@@ -37,15 +37,21 @@ struct Warm {
 pub(super) struct Dexter {
     endpoint: Url,
     auth: Option<HeaderValue>,
+    policy: ScopePolicy,
     warm: Arc<Mutex<Option<Warm>>>,
 }
 
 impl Dexter {
-    pub fn new(profile: &ProfileConfig, key: Option<&str>) -> Result<Self, ModelError> {
+    pub fn with_policy(
+        profile: &ProfileConfig,
+        key: Option<&str>,
+        policy: ScopePolicy,
+    ) -> Result<Self, ModelError> {
         let url = profile.endpoint_url()?;
-        let mut endpoint = Url::parse(url)
+        // ws only on loopback; wss required for a remote VLA endpoint.
+        let mut endpoint = crate::models::brain::transport::parse_endpoint(url)
             .ok()
-            .filter(|url| matches!(url.scheme(), "ws" | "wss") && url.has_host())
+            .filter(|url| matches!(url.scheme(), "ws" | "wss"))
             .ok_or_else(|| ModelError::Config("Invalid VLA endpoint".into()))?;
         if endpoint.path() == "/" {
             endpoint.set_path("/ws");
@@ -61,6 +67,7 @@ impl Dexter {
         Ok(Self {
             endpoint,
             auth,
+            policy,
             warm: Arc::default(),
         })
     }
@@ -174,6 +181,10 @@ impl Dexter {
             let Some(first) = observations.next().await else {
                 return Ok(None);
             };
+            // Never stream a blocked app window to the VLA worker.
+            if self.policy.observation_blocked(&first).is_some() {
+                return Ok(None);
+            }
             let view = View {
                 x: first.bounds.x,
                 y: first.bounds.y,
@@ -213,6 +224,7 @@ impl Dexter {
                 observations,
                 tx,
                 locate,
+                &self.policy,
             )
             .await
         };
@@ -272,7 +284,11 @@ impl Motor for Dexter {
                 query: Target::Point(_)
             }
         ) {
-            return super::Grounder(None).run(ctx, goal, observations);
+            return super::Grounder {
+                client: None,
+                policy: self.policy.clone(),
+            }
+            .run(ctx, goal, observations);
         }
         let client = self.clone();
         stream::once(async move {
@@ -375,6 +391,7 @@ fn state(obs: &Observation) -> Result<[f64; 5], ModelError> {
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn play(
     socket: &mut Socket,
     config: &Config,
@@ -383,20 +400,29 @@ async fn play(
     observations: Input<Observation>,
     tx: &Sender,
     locate: bool,
+    policy: &ScopePolicy,
 ) -> Result<MotorStatus, ModelError> {
     let origin = first.captured_at;
     let mut last_capture = origin;
     let bounds = first.bounds;
     let size = first.frame.dimensions();
     let mut frames = stream::once(async move { Ok((first, jpeg)) })
-        .chain(observations.then(|obs| async move {
-            if obs.bounds != bounds || obs.frame.dimensions() != size {
-                return Err(ModelError::Protocol(
-                    "VLA view changed during session".into(),
-                ));
+        .chain(observations.then(move |obs| {
+            let policy = policy.clone();
+            async move {
+                if policy.observation_blocked(&obs).is_some() {
+                    return Err(ModelError::Protocol(
+                        "Blocked app became active; stopping VLA stream".into(),
+                    ));
+                }
+                if obs.bounds != bounds || obs.frame.dimensions() != size {
+                    return Err(ModelError::Protocol(
+                        "VLA view changed during session".into(),
+                    ));
+                }
+                let jpeg = encode(obs.frame.clone()).await?;
+                Ok((obs, jpeg))
             }
-            let jpeg = encode(obs.frame.clone()).await?;
-            Ok((obs, jpeg))
         }))
         .boxed();
 

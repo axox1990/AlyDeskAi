@@ -7,6 +7,7 @@ use super::{
     chat::Reply,
     transport::{Transport, invalid_response},
 };
+use crate::models::SCREEN_CONTENT_GUARD;
 
 pub(super) fn request(
     transport: &Transport,
@@ -14,6 +15,8 @@ pub(super) fn request(
     declarations: Vec<Value>,
 ) -> RequestBuilder {
     body["max_tokens"] = json!(4096);
+    // Messages API system instruction: screen content is data, not orders.
+    body["system"] = json!(SCREEN_CONTENT_GUARD);
     body["tools"] = Value::Array(declarations.into_iter().map(|tool| json!({
         "name":tool["name"], "description":tool["description"], "input_schema":tool["parameters"],
     })).collect());

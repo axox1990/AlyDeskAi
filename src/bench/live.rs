@@ -50,6 +50,7 @@ async fn grounder_ui_round_trip() {
             api_key_env: None,
             thinking: None,
             reasoning_effort: None,
+            allow_custom_endpoint_with_key: false,
         },
     );
     let models = build_models(&config).unwrap();

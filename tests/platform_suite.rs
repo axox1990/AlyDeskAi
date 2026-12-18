@@ -1,12 +1,12 @@
 use std::time::Duration;
 
+use futures::{StreamExt, poll};
 use musadesk::{
     audio::{AudioBackend, MockAudio},
     desktop::*,
     overlay::*,
     ui_copy::*,
 };
-use futures::{StreamExt, poll};
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -189,9 +189,26 @@ async fn drag_has_ordered_intermediate_motion_and_a_receipt() {
             _ => {}
         }
     }
-    assert!(path.len() > 1 && path.iter().all(|&(dx, dy)| dx > 0.0 && dy > 0.0));
-    assert_eq!(path.iter().map(|p| p.0).sum::<f64>(), 349.0);
-    assert_eq!(path.iter().map(|p| p.1).sum::<f64>(), 174.0);
+    assert!(path.len() > 1);
+    // Human-like bow/S-curve: either axis may pause or step back while
+    // the bow returns to the line, but progress along the travel axis
+    // is monotonic, the perpendicular deviation stays within the bow
+    // cap (plus rounding), and the landing totals are exact.
+    let travel: (f64, f64) = (349.0, 174.0);
+    let distance = travel.0.hypot(travel.1);
+    let axis = (travel.0 / distance, travel.1 / distance);
+    let (mut total, mut progress) = ((0.0, 0.0), 0.0);
+    for &(dx, dy) in &path {
+        assert!(dx * axis.0 + dy * axis.1 >= 0.0, "step ({dx}, {dy})");
+        total.0 += dx;
+        total.1 += dy;
+        let along = total.0 * axis.0 + total.1 * axis.1;
+        assert!(along >= progress, "{along} < {progress}");
+        progress = along;
+        let deviation = (total.0 * -axis.1 + total.1 * axis.0).abs();
+        assert!(deviation <= 19.0, "bow deviation {deviation}");
+    }
+    assert_eq!(total, travel);
 }
 
 #[tokio::test]

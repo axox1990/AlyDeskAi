@@ -294,15 +294,29 @@ impl<D: Driver> Action<'_, D> {
             // actually follows, unlike ease-out's instant full speed.
             let eased = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
             let arc = bow * (std::f64::consts::PI * t).sin();
-            let point = (
+            let straight = (
+                (f64::from(from.0) + dx * eased).round() as i32,
+                (f64::from(from.1) + dy * eased).round() as i32,
+            );
+            let mut point = (
                 (f64::from(from.0) + dx * eased + perp_x * arc).round() as i32,
                 (f64::from(from.1) + dy * eased + perp_y * arc).round() as i32,
             );
+            let on_monitor = |p: (i32, i32)| {
+                monitors.is_empty() || monitors.iter().any(|m| m.bounds.contains(p.0, p.1))
+            };
+            // The bow must not push the path off every monitor (e.g. a
+            // vertical drag along the left edge): fall back to the
+            // straight-line point instead of skipping the sample, which
+            // would collapse the travel into one final jump. Points in a
+            // genuine gap between monitors are still skipped below.
+            if !on_monitor(point) && on_monitor(straight) {
+                point = straight;
+            }
             if point == last || point == to {
                 continue;
             }
-            if !monitors.is_empty() && !monitors.iter().any(|m| m.bounds.contains(point.0, point.1))
-            {
+            if !on_monitor(point) {
                 continue;
             }
             self.motion(point)?;

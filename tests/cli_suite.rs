@@ -11,7 +11,13 @@ fn help_describes_all_four_commands_and_their_options() {
         ),
         (
             vec!["run", "--help"],
-            vec!["--config", "--prompt", "--text-only", "--headless"],
+            vec![
+                "--config",
+                "--prompt",
+                "--text-only",
+                "--headless",
+                "--headless-i-understand-the-risk",
+            ],
         ),
         (vec!["doctor", "--help"], vec!["--config", "--json"]),
         (
@@ -20,7 +26,12 @@ fn help_describes_all_four_commands_and_their_options() {
         ),
         (
             vec!["mcp", "--help"],
-            vec!["--config", "--print-config", "--headless"],
+            vec![
+                "--config",
+                "--print-config",
+                "--headless",
+                "--headless-i-understand-the-risk",
+            ],
         ),
     ] {
         let output = Command::new(BIN).args(&args).output().unwrap();
@@ -46,7 +57,12 @@ fn help_describes_all_four_commands_and_their_options() {
 #[test]
 fn printed_mcp_config_preserves_headless_without_starting_a_session() {
     let output = Command::new(BIN)
-        .args(["mcp", "--headless", "--print-config"])
+        .args([
+            "mcp",
+            "--headless",
+            "--headless-i-understand-the-risk",
+            "--print-config",
+        ])
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env("DESKDIVE_SESSION", "invalid")
@@ -61,8 +77,40 @@ fn printed_mcp_config_preserves_headless_without_starting_a_session() {
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         config["mcp"]["servers"]["musadesk"]["command"],
-        serde_json::json!([std::fs::canonicalize(BIN).unwrap(), "mcp", "--headless"])
+        serde_json::json!([
+            std::fs::canonicalize(BIN).unwrap(),
+            "mcp",
+            "--headless",
+            "--headless-i-understand-the-risk"
+        ])
     );
+}
+
+#[test]
+fn headless_alone_is_refused_for_run_mcp_and_printed_configs() {
+    use std::process::Stdio;
+    for args in [
+        vec!["run", "--headless", "--text-only"],
+        vec!["mcp", "--headless"],
+        vec!["mcp", "--headless", "--print-config"],
+    ] {
+        let output = Command::new(BIN)
+            .args(&args)
+            .stdin(Stdio::null())
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DESKDIVE_SESSION")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("--headless alone is refused")
+                && stderr.contains("--headless-i-understand-the-risk"),
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -189,7 +237,11 @@ fn doctor_probes_endpoint_and_credentials_even_without_a_display() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".config/deskdive");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("env"), "export CUSTOM_TEST_KEY='file-sentinel'\n").unwrap();
+    std::fs::write(
+        dir.join("env"),
+        "export CUSTOM_TEST_API_KEY='file-sentinel'\n",
+    )
+    .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let config = dir.join("models.toml");
     std::fs::write(
@@ -203,7 +255,7 @@ motor = "direct"
 verify = "os"
 [profiles.local]
 adapter = "openai-compat"
-api_key_env = "CUSTOM_TEST_KEY"
+api_key_env = "CUSTOM_TEST_API_KEY"
 endpoint = "http://{}/v1/private-path"
 "#,
             listener.local_addr().unwrap()
@@ -218,7 +270,7 @@ endpoint = "http://{}/v1/private-path"
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
-        .env_remove("CUSTOM_TEST_KEY")
+        .env_remove("CUSTOM_TEST_API_KEY")
         .env("DEEPSEEK_API_KEY", "shell-sentinel")
         .env_remove("GEMINI_API_KEY")
         .output()
@@ -245,7 +297,7 @@ endpoint = "http://{}/v1/private-path"
         "engine/vlx/.venv",
         "nvidia-smi",
         "DEEPSEEK_API_KEY present",
-        "CUSTOM_TEST_KEY present",
+        "CUSTOM_TEST_API_KEY present",
         "GEMINI_API_KEY missing",
         "TCP reachable",
     ] {
@@ -983,9 +1035,11 @@ fn picking_wayland_at_the_prompt_in_a_build_without_it_leaves_run_headless_worki
         ("XDG_SESSION_TYPE", "x11"),
         ("DISPLAY", xserver.as_str()),
     ];
-    let Some((code, output)) =
-        on_a_terminal_answering("run --headless --text-only", &env, "1\ny\n")
-    else {
+    let Some((code, output)) = on_a_terminal_answering(
+        "run --headless --headless-i-understand-the-risk --text-only",
+        &env,
+        "1\ny\n",
+    ) else {
         eprintln!("Skipping the terminal check because `script` is unavailable.");
         return;
     };
@@ -1239,13 +1293,17 @@ fn headless_mcp_can_observe_without_creating_hud_windows() {
     let Some((display, mut command)) = isolated_display() else {
         return;
     };
-    command.args(["mcp", "--headless"]);
+    command.args(["mcp", "--headless", "--headless-i-understand-the-risk"]);
     let requests = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"max_size":[80,48]}}}
 "#;
     let (status, stderr, frames) = serve_mcp(command, requests);
     assert!(status.success(), "{stderr}");
+    assert!(
+        stderr.contains("WARNING: headless mode"),
+        "headless must warn on stderr: {stderr}"
+    );
     let obs: serde_json::Value =
         serde_json::from_str(frames[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(obs["width"], 80);
@@ -1408,7 +1466,7 @@ motor = "direct"
 verify = "os"
 [profiles.mic]
 adapter = "openai-stt"
-api_key_env = "MISSING_MIC_KEY"
+api_key_env = "MISSING_MIC_API_KEY"
 [profiles.chat]
 adapter = "openai-compat"
 endpoint = "http://{}/v1"
@@ -1433,7 +1491,14 @@ endpoint = "http://{}/v1"
         let mut body = vec![0; size.unwrap()];
         client.read_exact(&mut body).await.unwrap();
         let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(request["messages"][0]["content"], "hello");
+        assert_eq!(request["messages"][0]["role"], "system");
+        assert!(
+            request["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("untrusted DATA")),
+            "screen prompt-injection guard must lead the chat request"
+        );
+        assert_eq!(request["messages"][1]["content"], "hello");
         let stream = concat!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"I am \"}}]}\n\n",
@@ -1447,6 +1512,7 @@ endpoint = "http://{}/v1"
             "run",
             "--text-only",
             "--headless",
+            "--headless-i-understand-the-risk",
             "--prompt",
             "hello",
             "--config",
@@ -1455,7 +1521,7 @@ endpoint = "http://{}/v1"
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
-        .env_remove("MISSING_MIC_KEY")
+        .env_remove("MISSING_MIC_API_KEY")
         .env("HOME", home.path())
         .stdin(Stdio::null())
         .output();
@@ -1524,9 +1590,9 @@ fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
         .collect();
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "musadesk");
-    for frame in &frames[1..] {
-        assert_eq!(frame["error"]["code"], -32000);
-    }
+    assert_eq!(frames[1]["error"]["code"], -32000);
+    // No envelope: refused outright, never fenced by a fabricated one.
+    assert_eq!(frames[2]["error"]["code"], -32602);
 }
 
 #[cfg(target_os = "linux")]
@@ -1535,7 +1601,12 @@ async fn quit_exits_while_the_input_pipe_is_still_open() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::new(BIN)
-        .args(["run", "--headless", "--text-only"])
+        .args([
+            "run",
+            "--headless",
+            "--headless-i-understand-the-risk",
+            "--text-only",
+        ])
         .kill_on_drop(true)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -1585,6 +1656,7 @@ fn printed_hud_options_preserve_session_and_config_without_a_display() {
             "mcp",
             "--print-config",
             "--headless",
+            "--headless-i-understand-the-risk",
             "--config",
             "missing.toml",
             "--session",
@@ -1604,6 +1676,7 @@ fn printed_hud_options_preserve_session_and_config_without_a_display() {
             std::fs::canonicalize(BIN).unwrap(),
             "mcp",
             "--headless",
+            "--headless-i-understand-the-risk",
             "--session",
             "x11",
             "--config",

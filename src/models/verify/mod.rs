@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use xxhash_rust::xxh3::Xxh3;
 
 use super::{
-    Check, Ctx, ModelError, OsPredicate, ProfileConfig, Verdict, Verify,
+    Check, Ctx, ModelError, OsPredicate, ProfileConfig, ScopePolicy, Verdict, Verify,
     motor::{cancellable, vision},
 };
 use crate::desktop::{Observation, Rect};
@@ -20,7 +20,15 @@ pub fn build(
     profile: &ProfileConfig,
     api_key: Option<&str>,
 ) -> Result<Arc<dyn Verify>, ModelError> {
-    policy(profile, api_key, None)
+    build_with_policy(profile, api_key, ScopePolicy::default())
+}
+
+pub fn build_with_policy(
+    profile: &ProfileConfig,
+    api_key: Option<&str>,
+    scope: ScopePolicy,
+) -> Result<Arc<dyn Verify>, ModelError> {
+    policy(profile, api_key, None, scope)
 }
 
 /// When no typed predicate is supplied, test for a change inside this
@@ -30,13 +38,23 @@ pub fn build_with_roi(
     api_key: Option<&str>,
     roi: Rect,
 ) -> Result<Arc<dyn Verify>, ModelError> {
-    policy(profile, api_key, Some(roi))
+    build_with_roi_and_policy(profile, api_key, roi, ScopePolicy::default())
+}
+
+pub fn build_with_roi_and_policy(
+    profile: &ProfileConfig,
+    api_key: Option<&str>,
+    roi: Rect,
+    scope: ScopePolicy,
+) -> Result<Arc<dyn Verify>, ModelError> {
+    policy(profile, api_key, Some(roi), scope)
 }
 
 fn policy(
     profile: &ProfileConfig,
     api_key: Option<&str>,
     roi: Option<Rect>,
+    scope: ScopePolicy,
 ) -> Result<Arc<dyn Verify>, ModelError> {
     match profile.adapter.as_str() {
         "os" => Ok(Arc::new(Os(roi))),
@@ -50,12 +68,14 @@ fn policy(
                     Policy::SystemOne
                 },
                 roi,
+                scope,
             }))
         }
         "cloud-verify" => Ok(Arc::new(Visual {
             http: vision::Http::chat(profile, api_key)?,
             policy: Policy::Cloud,
             roi,
+            scope,
         })),
         other => Err(ModelError::Config(format!(
             "Unknown verifier adapter: {other}"

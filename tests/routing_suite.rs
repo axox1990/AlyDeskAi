@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use musadesk::{
     desktop::{NormPoint, Observation, Rect},
     models::{
@@ -9,7 +10,6 @@ use musadesk::{
     },
     ui_copy::ERR_MISSING_ENV,
 };
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -34,11 +34,11 @@ verify = "os"
 [profiles.fast]
 adapter = "deepseek-chat"
 model = "test"
-api_key_env = "DESKDIVE_ROUTING_SUITE_MISSING_42"
+api_key_env = "DESKDIVE_ROUTING_SUITE_MISSING_API_KEY"
 
 [profiles.unused]
 adapter = "gemini-live"
-api_key_env = "ALSO_UNUSED"
+api_key_env = "ALSO_UNUSED_API_KEY"
 "#;
 
 #[test]
@@ -49,7 +49,7 @@ fn active_profile_diagnostic_names_only_the_missing_variable_and_profile() {
     assert_eq!(
         error.to_string(),
         ERR_MISSING_ENV
-            .replacen("{}", "DESKDIVE_ROUTING_SUITE_MISSING_42", 1)
+            .replacen("{}", "DESKDIVE_ROUTING_SUITE_MISSING_API_KEY", 1)
             .replacen("{}", "fast", 1)
     );
 }
@@ -131,7 +131,14 @@ async fn serve(listener: &TcpListener, role: &str, key: &str, reply: &str) -> Va
     let body: Value = serde_json::from_slice(&body).unwrap();
     if matches!(role, "chat/completions" | "messages" | "api/chat") {
         assert_eq!(body["model"], "fixture");
-        assert!(body["messages"][0]["content"].to_string().contains("ping"));
+        // Anthropic carries the guard in `system`; chat protocols prepend
+        // it as messages[0], so the user turn shifts by one.
+        let user = if role == "messages" { 0 } else { 1 };
+        assert!(
+            body["messages"][user]["content"]
+                .to_string()
+                .contains("ping")
+        );
     } else if role == "responses" {
         assert_eq!(body["model"], "fixture");
         assert_eq!(body["input"][0]["content"][0]["text"], "ping");
@@ -167,8 +174,8 @@ fn openai_credentials_follow_the_endpoint_host() {
             profile.endpoint = Some(endpoint.into());
             assert_eq!(profile.credential_env(), None);
         }
-        profile.api_key_env = Some("CUSTOM_KEY".into());
-        assert_eq!(profile.credential_env(), Some("CUSTOM_KEY"));
+        profile.api_key_env = Some("CUSTOM_API_KEY".into());
+        assert_eq!(profile.credential_env(), Some("CUSTOM_API_KEY"));
     }
 }
 
@@ -330,7 +337,19 @@ async fn aggregate_routes_the_four_traits_and_keeps_clipboard_comparisons_local(
     server.await.unwrap();
 }
 
+/// The suite needs a present, non-secret key variable whose name passes the
+/// api_key_env allowlist (must end in _API_KEY).
+fn test_key_env() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: set once to a fixed non-secret value before any test
+        // reads it; no test mutates or removes it afterwards.
+        unsafe { std::env::set_var("MUSADESK_TEST_API_KEY", "deskdive") }
+    });
+}
+
 fn gateway_config(endpoint: &str, variable: &str) -> String {
+    test_key_env();
     format!(
         r#"
 [routing]
@@ -346,7 +365,7 @@ api_key_env = "{variable}"
 
 [profiles.inactive]
 adapter = "anthropic"
-api_key_env = "NOT_PROVIDED"
+api_key_env = "NOT_PROVIDED_API_KEY"
 "#
     )
 }
@@ -362,7 +381,7 @@ async fn file_loading_redaction_and_process_precedence() {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             directory.join("env"),
-            "# comment\nFILE_KEY=plain-value\nQUOTED_KEY=\"quoted=value\"\nSHELL_KEY=wrong\n",
+            "# comment\nFILE_API_KEY=plain-value\nQUOTED_API_KEY=\"quoted=value\"\nSHELL_API_KEY=wrong\n",
         )
         .unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -370,9 +389,9 @@ async fn file_loading_redaction_and_process_precedence() {
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
             .env(CHILD, home.path())
-            .env_remove("FILE_KEY")
-            .env_remove("QUOTED_KEY")
-            .env("SHELL_KEY", "shell-value")
+            .env_remove("FILE_API_KEY")
+            .env_remove("QUOTED_API_KEY")
+            .env("SHELL_API_KEY", "shell-value")
             .status()
             .unwrap();
         assert!(child.success());
@@ -383,9 +402,9 @@ async fn file_loading_redaction_and_process_precedence() {
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let file = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()).join("models.toml");
     for (variable, expected) in [
-        ("FILE_KEY", "plain-value"),
-        ("QUOTED_KEY", "quoted=value"),
-        ("SHELL_KEY", "shell-value"),
+        ("FILE_API_KEY", "plain-value"),
+        ("QUOTED_API_KEY", "quoted=value"),
+        ("SHELL_API_KEY", "shell-value"),
     ] {
         std::fs::write(&file, gateway_config(&endpoint, variable)).unwrap();
         let config = RoutingConfig::from_file(&file).unwrap();
@@ -408,7 +427,7 @@ async fn file_loading_redaction_and_process_precedence() {
 
 #[tokio::test]
 async fn swapping_builtin_speech_and_disabled_verify_keeps_gateway_brain_and_motor() {
-    let config = gateway_config("http://127.0.0.1:1/v1", "CARGO_PKG_NAME")
+    let config = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY")
         .replace("verify = \"gateway\"", "verify = \"disabled\"")
         .replace("speech = \"gateway\"", "speech = \"disabled\"");
     let config = RoutingConfig::from_toml_str(&config).unwrap();
@@ -450,7 +469,7 @@ async fn swapping_builtin_speech_and_disabled_verify_keeps_gateway_brain_and_mot
 
 #[test]
 fn direct_and_os_are_owned_by_the_motor_and_verify_factories() {
-    let base = gateway_config("http://127.0.0.1:1/v1", "CARGO_PKG_NAME");
+    let base = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY");
     for (role, name) in [("motor", "direct"), ("verify", "os")] {
         let mut config = RoutingConfig::from_toml_str(&base).unwrap();
         if role == "motor" {
@@ -473,7 +492,7 @@ async fn websocket_gateway_handles_duplex_brain_input_and_fences_stale_updates()
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let config =
-        RoutingConfig::from_toml_str(&gateway_config(&endpoint, "CARGO_PKG_NAME")).unwrap();
+        RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap();
     let bundle = build_models(&config).unwrap();
     let server = tokio::spawn(async move {
         let socket = listener.accept().await.unwrap().0;
@@ -509,7 +528,7 @@ async fn websocket_gateway_handles_duplex_brain_input_and_fences_stale_updates()
 
 #[tokio::test]
 async fn cancellation_preempts_buffered_audio_and_expired_deadlines_prevent_io() {
-    let config = gateway_config("http://127.0.0.1:1/v1", "CARGO_PKG_NAME")
+    let config = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY")
         .replace("speech = \"gateway\"", "speech = \"passthrough\"");
     let models = build_models(&RoutingConfig::from_toml_str(&config).unwrap()).unwrap();
     let mut context = ctx();
@@ -542,7 +561,7 @@ async fn cancellation_preempts_buffered_audio_and_expired_deadlines_prevent_io()
 async fn reloading_toml_switches_cloud_and_local_adapters_behind_identical_brain_events() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-    let mut source = gateway_config(&endpoint, "CARGO_PKG_NAME");
+    let mut source = gateway_config(&endpoint, "MUSADESK_TEST_API_KEY");
     for adapter in [
         "deepseek-chat",
         "openai-compat",
@@ -551,7 +570,7 @@ async fn reloading_toml_switches_cloud_and_local_adapters_behind_identical_brain
         "anthropic",
         "ollama",
     ] {
-        source.push_str(&format!("\n[profiles.{adapter}]\nadapter='{adapter}'\nmodel='fixture'\nendpoint='{endpoint}'\napi_key_env='CARGO_PKG_NAME'\n"));
+        source.push_str(&format!("\n[profiles.{adapter}]\nadapter='{adapter}'\nmodel='fixture'\nendpoint='{endpoint}'\napi_key_env='MUSADESK_TEST_API_KEY'\n"));
     }
     for (adapter, path, response) in [
         (
@@ -611,7 +630,7 @@ async fn gateway_ws_half_close_drains_every_brain_turn_until_end() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let bundle = build_models(
-        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "CARGO_PKG_NAME")).unwrap(),
+        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap(),
     )
     .unwrap();
     let server = tokio::spawn(async move {
@@ -667,7 +686,7 @@ async fn gateway_ws_handles_speech_pointer_samples_and_visual_checks() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let bundle = build_models(
-        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "CARGO_PKG_NAME")).unwrap(),
+        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap(),
     )
     .unwrap();
     let server = tokio::spawn(async move {
@@ -815,6 +834,8 @@ height = 3
 
 #[tokio::test]
 async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
+    test_key_env();
+    test_key_env();
     let config = RoutingConfig::from_toml_str(
         r#"
         [routing]
@@ -825,7 +846,7 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
         [profiles.live]
         adapter = "gemini-live"
         endpoint = "ws://127.0.0.1:1"
-        api_key_env = "CARGO_PKG_NAME"
+        api_key_env = "MUSADESK_TEST_API_KEY"
     "#,
     )
     .unwrap();
@@ -843,6 +864,7 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
 
 #[test]
 fn example_profiles_resolve_offline_without_provider_credentials() {
+    test_key_env();
     let mut config = RoutingConfig::from_file("deskdive.example.toml").unwrap();
     assert_eq!(config.routing.speech, "disabled");
     assert_eq!(config.routing.brain, "fast");
@@ -872,7 +894,7 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
     ] {
         let profile = config.profiles.get_mut(name).unwrap();
         assert_eq!(profile.credential_env(), Some(key));
-        profile.api_key_env = Some("CARGO_PKG_NAME".into());
+        profile.api_key_env = Some("MUSADESK_TEST_API_KEY".into());
     }
     for (speech, brain, motor, verify) in [
         ("disabled", "fast", "direct", "os"),
@@ -900,6 +922,8 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
 
 #[tokio::test]
 async fn target_guidance_follows_the_selected_motor() {
+    test_key_env();
+    test_key_env();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let mut config = RoutingConfig::from_toml_str(&format!(
@@ -920,7 +944,7 @@ async fn target_guidance_follows_the_selected_motor() {
         [profiles.gateway]
         adapter="aggregate"
         endpoint="{endpoint}"
-        api_key_env="CARGO_PKG_NAME"
+        api_key_env="MUSADESK_TEST_API_KEY"
     "#
     ))
     .unwrap();
@@ -948,7 +972,8 @@ async fn target_guidance_follows_the_selected_motor() {
         .await;
         client.await.unwrap().unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "user");
         let click = body["tools"]
             .as_array()
             .unwrap()

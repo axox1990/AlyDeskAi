@@ -55,6 +55,14 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
             "Expected an application name".into(),
         ));
     }
+    // Defense in depth: the gate blocks shell/admin launches before review,
+    // and the launcher refuses them again so no other caller can reach a
+    // shell through this path.
+    if intent == "launch_app" && gate::blocked_launch_target(target) {
+        return Err(ControlError::InvalidRequest(
+            "Blocked shell/admin app launch".into(),
+        ));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let mut command;
     #[cfg(target_os = "linux")]
@@ -122,7 +130,21 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     return Err(DesktopError::Unavailable(format!("Unsupported intent: {intent}")).into());
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    Ok(command)
+    {
+        // Launched children (and the fixed powershell/explorer helpers) must
+        // not inherit provider credentials from this process's environment.
+        for (name, _) in std::env::vars_os() {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            if upper.contains("API_KEY")
+                || upper.contains("SECRET")
+                || upper.contains("TOKEN")
+                || upper.contains("PASSWORD")
+            {
+                command.env_remove(&name);
+            }
+        }
+        Ok(command)
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +214,9 @@ mod tests {
             ("open_url", "file:///tmp/document"),
             ("open_url", "text without a scheme"),
             ("launch_app", "/tmp/program"),
+            ("launch_app", "powershell"),
+            ("launch_app", "Windows Terminal"),
+            ("launch_app", "cmd.exe"),
             ("launch_app", "-h"),
             ("launch_app", " -h"),
             ("focus_window", "  "),

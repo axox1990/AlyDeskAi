@@ -56,30 +56,104 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
     assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
     assert_eq!(replies[1]["id"], 42);
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 5);
     for name in [
         "desktop_observe",
         "desktop_act",
         "overlay_annotate",
         "session_status",
-        "session_resume",
         "session_stop",
     ] {
         let tool = tools.iter().find(|item| item["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
+    // A physical stop can never be undone over MCP.
+    assert!(tools.iter().all(|item| item["name"] != "session_resume"));
 }
 
 fn call(id: i64, name: &str, arguments: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
 }
 
+/// One MCP connection: actions are only fenced by observations served on
+/// the same connection, so tests observe and act through one client.
+struct Client {
+    writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    task: tokio::task::JoinHandle<Result<(), musadesk::mcp::McpError>>,
+    next_id: i64,
+}
+
+impl Client {
+    fn start(control: &ControlHandle) -> Self {
+        use tokio::io::BufReader;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (reader, writer) = tokio::io::split(server);
+        let task = tokio::spawn(serve_rw(control.clone(), BufReader::new(reader), writer));
+        let (read_half, write_half) = tokio::io::split(client);
+        Self {
+            writer: write_half,
+            lines: BufReader::new(read_half).lines(),
+            task,
+            next_id: 1,
+        }
+    }
+
+    async fn send(&mut self, request: &Value) {
+        use tokio::io::AsyncWriteExt;
+        self.writer
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        let line = self.lines.next_line().await.unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&call(id, name, arguments)).await;
+        let reply = self.recv().await;
+        assert_eq!(reply["id"], id);
+        reply
+    }
+
+    /// Observe and return the issued envelope.
+    async fn observe_envelope(&mut self) -> Value {
+        let reply = self.call("desktop_observe", json!({})).await;
+        let meta: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        meta["envelope"].clone()
+    }
+
+    async fn act_text(&mut self, text: &str) -> Value {
+        let envelope = self.observe_envelope().await;
+        self.call(
+            "desktop_act",
+            json!({"envelope": envelope, "action": {"text": text}}),
+        )
+        .await
+    }
+
+    async fn finish(self) {
+        drop(self.writer);
+        drop(self.lines);
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+use tokio::io::AsyncBufReadExt as _;
+
 #[tokio::test]
 async fn observe_returns_a_png_and_an_envelope_that_fences_act_and_annotate() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let replies = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
-    let result = &replies[0]["result"];
+    let mut client = Client::start(&control);
+    let reply = client.call("desktop_observe", json!({})).await;
+    let result = &reply["result"];
     assert!(result.get("structuredContent").is_none());
     assert_eq!(result["content"][1]["mimeType"], "image/png");
     let png = STANDARD
@@ -94,32 +168,90 @@ async fn observe_returns_a_png_and_an_envelope_that_fences_act_and_annotate() {
     );
     let meta: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(meta["bounds"]["x"], -20);
-    let header = &meta["envelope"];
+    let header = meta["envelope"].clone();
     assert_eq!(header["observation_id"], 1);
-    let replies = exchange(&control, &[
-        call(2,"overlay_annotate",json!({"envelope":header,"shapes":[{"circle":{"center":{"x":0.2,"y":0.4},"radius_px":12.}}]})),
-        call(3,"desktop_act",json!({"envelope":header,"action":{"text":"old"}})),
-        call(4,"desktop_act",json!({"action":{"text":"new"}})),
-        call(5,"session_status",json!({})),
-    ]).await;
+
+    let annotate = client
+        .call(
+            "overlay_annotate",
+            json!({"envelope":header,"shapes":[{"circle":{"center":{"x":0.2,"y":0.4},"radius_px":12.}}]}),
+        )
+        .await;
     assert_eq!(
-        replies[0]["result"]["structuredContent"]["status"],
+        annotate["result"]["structuredContent"]["status"],
         "executed"
     );
-    assert_eq!(replies[1]["result"]["structuredContent"]["status"], "nack");
-    assert_eq!(
-        replies[2]["result"]["structuredContent"]["status"],
-        "executed"
-    );
-    assert_eq!(
-        replies[3]["result"]["structuredContent"]["scene_revision"],
-        1
-    );
+    // Annotating bumped the scene revision, so the owner nacks reuse.
+    let stale = client
+        .call(
+            "desktop_act",
+            json!({"envelope":header,"action":{"text":"old"}}),
+        )
+        .await;
+    assert_eq!(stale["result"]["structuredContent"]["status"], "nack");
+    // No envelope at all: the server must not fabricate one.
+    let blind = client
+        .call("desktop_act", json!({"action":{"text":"blind"}}))
+        .await;
+    assert_eq!(blind["error"]["code"], -32602);
+    let blind_annotate = client.call("overlay_annotate", json!({"shapes":[]})).await;
+    assert_eq!(blind_annotate["error"]["code"], -32602);
+    // A fabricated observation id is stale too.
+    let mut forged = client.observe_envelope().await;
+    forged["observation_id"] = json!(9999);
+    let forged = client
+        .call(
+            "desktop_act",
+            json!({"envelope":forged,"action":{"text":"forged"}}),
+        )
+        .await;
+    assert_eq!(forged["error"]["code"], -32002);
+    assert!(io.applied.lock().unwrap().is_empty());
+
+    // Fresh observation, then the action executes.
+    let envelope = client.observe_envelope().await;
+    let acted = client
+        .call(
+            "desktop_act",
+            json!({"envelope":envelope.clone(),"action":{"text":"new"}}),
+        )
+        .await;
+    assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
+    // That observation is superseded by the post-action capture: reuse is
+    // refused as stale before it can execute again.
+    let reused = client
+        .call(
+            "desktop_act",
+            json!({"envelope":envelope,"action":{"text":"again"}}),
+        )
+        .await;
+    assert_eq!(reused["error"]["code"], -32002);
+    let status = client.call("session_status", json!({})).await;
+    assert_eq!(status["result"]["structuredContent"]["scene_revision"], 1);
     assert_eq!(
         *io.applied.lock().unwrap(),
-        [(1, Primitive::Text("new".into()))]
+        [(3, Primitive::Text("new".into()))]
     );
     assert_eq!(io.scenes.lock().unwrap().last().unwrap().shapes.len(), 1);
+    client.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_observation_older_than_the_freshness_window_no_longer_fences_actions() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let mut client = Client::start(&control);
+    let envelope = client.observe_envelope().await;
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    let reply = client
+        .call(
+            "desktop_act",
+            json!({"envelope":envelope,"action":{"text":"too late"}}),
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], -32002);
+    assert!(io.applied.lock().unwrap().is_empty());
+    client.finish().await;
 }
 
 fn assert_blocked(response: &Value, state: &str) {
@@ -130,70 +262,73 @@ fn assert_blocked(response: &Value, state: &str) {
 }
 
 #[tokio::test]
-async fn physical_pause_and_emergency_lock_reject_desktop_tools_until_explicit_resume() {
+async fn physical_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot_resume() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let act = json!({"action":{"text":"example"}});
-    exchange(&control, &[call(1, "desktop_act", act.clone())]).await;
+    let mut client = Client::start(&control);
+    let acted = client.act_text("example").await;
+    assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
     io.physical(InputKind::Motion { dx: 8., dy: 0. });
-    let replies = exchange(
-        &control,
-        &[
-            call(2, "desktop_act", act.clone()),
-            call(3, "overlay_annotate", json!({"shapes":[]})),
-            call(4, "session_status", json!({})),
-            call(5, "session_stop", json!({})),
-            call(6, "desktop_act", act.clone()),
-            call(7, "desktop_observe", json!({})),
-            call(8, "session_resume", json!({})),
-            call(9, "desktop_act", act),
-        ],
-    )
-    .await;
-    assert_eq!(replies.len(), 8);
-    assert_blocked(&replies[0], "paused");
-    assert_blocked(&replies[1], "paused");
-    assert_eq!(replies[2]["result"]["structuredContent"]["state"], "paused");
+
+    let act = client
+        .call("desktop_act", json!({"action":{"text":"example"}}))
+        .await;
+    assert_blocked(&act, "paused");
+    let annotate = client.call("overlay_annotate", json!({"shapes":[]})).await;
+    assert_blocked(&annotate, "paused");
+    let status = client.call("session_status", json!({})).await;
+    assert_eq!(status["result"]["structuredContent"]["state"], "paused");
+    let stopped = client.call("session_stop", json!({})).await;
     assert_eq!(
-        replies[3]["result"]["structuredContent"]["state"],
+        stopped["result"]["structuredContent"]["state"],
         "terminated"
     );
-    assert_blocked(&replies[4], "terminated");
-    assert_blocked(&replies[5], "terminated");
-    assert_eq!(replies[6]["result"]["structuredContent"]["state"], "ready");
-    assert_eq!(
-        replies[7]["result"]["structuredContent"]["status"],
-        "executed"
-    );
+    let act = client
+        .call("desktop_act", json!({"action":{"text":"example"}}))
+        .await;
+    assert_blocked(&act, "terminated");
+    let observe = client.call("desktop_observe", json!({})).await;
+    assert_blocked(&observe, "terminated");
+    // No MCP tool can undo the physical stop.
+    let resume = client.call("session_resume", json!({})).await;
+    assert_eq!(resume["error"]["code"], -32602);
+    let status = client.call("session_status", json!({})).await;
+    assert_eq!(status["result"]["structuredContent"]["state"], "terminated");
+    assert_eq!(io.applied.lock().unwrap().len(), 1);
+
+    // Only the local (HUD) resume path revives the session.
+    control.resume().await.unwrap();
+    let acted = client.act_text("example").await;
+    assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
     assert_eq!(io.applied.lock().unwrap().len(), 2);
+    client.finish().await;
 }
 
 #[tokio::test]
 async fn mcp_delete_requires_local_review_no_tool_can_confirm_or_bypass_it() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let replies = exchange(
-        &control,
-        &[
-            call(
-                1,
-                "desktop_act",
-                json!({"action":{"key":{"chord":["Delete"]}}}),
-            ),
-            call(2, "session_resume", json!({})),
-            call(3, "desktop_act", json!({"action":{"text":"oops"}})),
-            call(4, "confirm_review", json!({"review_id":1})),
-        ],
-    )
-    .await;
-    let result = &replies[0]["result"]["structuredContent"];
+    let mut client = Client::start(&control);
+    let envelope = client.observe_envelope().await;
+    let reply = client
+        .call(
+            "desktop_act",
+            json!({"envelope":envelope,"action":{"key":{"chord":["Delete"]}}}),
+        )
+        .await;
+    let result = &reply["result"]["structuredContent"];
     assert_eq!(result["status"], "reviewing");
     let review_id = result["review_id"].as_u64().unwrap();
     assert!(matches!(&io.scenes.lock().unwrap().last().unwrap().pill,
         PillState::Reviewing(prompt) if prompt.review_id == review_id));
-    assert_blocked(&replies[1], "reviewing");
-    assert_blocked(&replies[2], "reviewing");
-    assert_eq!(replies[3]["error"]["code"], -32602);
+    let resume = client.call("session_resume", json!({})).await;
+    assert_eq!(resume["error"]["code"], -32602);
+    let act = client
+        .call("desktop_act", json!({"action":{"text":"oops"}}))
+        .await;
+    assert_blocked(&act, "reviewing");
+    let confirm = client.call("confirm_review", json!({"review_id":1})).await;
+    assert_eq!(confirm["error"]["code"], -32602);
     assert!(io.applied.lock().unwrap().is_empty());
     assert_eq!(
         control.status().await.unwrap().state,
@@ -209,6 +344,7 @@ async fn mcp_delete_requires_local_review_no_tool_can_confirm_or_bypass_it() {
             }
         )]
     );
+    client.finish().await;
 }
 
 #[tokio::test]
@@ -235,19 +371,19 @@ async fn malformed_lines_do_not_corrupt_the_following_frame_or_execute_notificat
 #[tokio::test]
 async fn session_stop_on_the_same_pipe_preempts_an_unfinished_action() {
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
     use tokio::time::timeout;
 
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let (mut client, server) = duplex(4096);
-    let (reader, writer) = tokio::io::split(server);
-    let task = tokio::spawn(serve_rw(control.clone(), BufReader::new(reader), writer));
-    let action = call(1, "desktop_act", json!({"action":{"text":"slow"}}));
+    let mut client = Client::start(&control);
+    let envelope = client.observe_envelope().await;
     client
-        .write_all(format!("{action}\n").as_bytes())
-        .await
-        .unwrap();
+        .send(&call(
+            90,
+            "desktop_act",
+            json!({"envelope":envelope,"action":{"text":"slow"}}),
+        ))
+        .await;
     timeout(Duration::from_secs(1), async {
         while !io.trace.lock().unwrap().contains(&"holding") {
             tokio::task::yield_now().await;
@@ -255,21 +391,8 @@ async fn session_stop_on_the_same_pipe_preempts_an_unfinished_action() {
     })
     .await
     .unwrap();
-    let stop = call(2, "session_stop", json!({}));
-    client
-        .write_all(format!("{stop}\n").as_bytes())
-        .await
-        .unwrap();
-    let mut lines = BufReader::new(client).lines();
-    let mut responses = Vec::new();
-    for _ in 0..2 {
-        let line = timeout(Duration::from_secs(1), lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        responses.push(serde_json::from_str::<Value>(&line).unwrap());
-    }
+    client.send(&call(91, "session_stop", json!({}))).await;
+    let mut responses = [client.recv().await, client.recv().await];
     responses.sort_by_key(|r| r["id"].as_u64().unwrap());
     assert_blocked(&responses[0], "terminated");
     assert_eq!(
@@ -277,32 +400,41 @@ async fn session_stop_on_the_same_pipe_preempts_an_unfinished_action() {
         "terminated"
     );
     assert!(io.applied.lock().unwrap().is_empty());
-    drop(lines);
-    task.await.unwrap().unwrap();
+    client.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn pipelined_stop_does_not_wait_for_a_long_action_or_unblock_queued_input() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let replies = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        exchange(
-            &control,
-            &[
-                call(
-                    1,
-                    "desktop_act",
-                    json!({"action":{"wait":{"secs":60,"nanos":0}}}),
-                ),
-                call(2, "desktop_act", json!({"action":{"text":"queued"}})),
-                call(3, "session_stop", json!({})),
-            ],
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(replies.len(), 3);
+    let mut client = Client::start(&control);
+    let envelope = client.observe_envelope().await;
+    // Pipeline all three without reading: the stop must preempt the wait and
+    // the queued action must not execute afterwards.
+    client
+        .send(&call(
+            90,
+            "desktop_act",
+            json!({"envelope":envelope,"action":{"wait":{"secs":60,"nanos":0}}}),
+        ))
+        .await;
+    client
+        .send(&call(
+            91,
+            "desktop_act",
+            json!({"action":{"text":"queued"}}),
+        ))
+        .await;
+    client.send(&call(92, "session_stop", json!({}))).await;
+    let mut replies = Vec::new();
+    for _ in 0..3 {
+        replies.push(
+            tokio::time::timeout(std::time::Duration::from_secs(1), client.recv())
+                .await
+                .unwrap(),
+        );
+    }
+    replies.sort_by_key(|r| r["id"].as_u64().unwrap());
     assert_blocked(&replies[0], "terminated");
     assert_blocked(&replies[1], "terminated");
     assert_eq!(
@@ -310,6 +442,27 @@ async fn pipelined_stop_does_not_wait_for_a_long_action_or_unblock_queued_input(
         "terminated"
     );
     assert!(io.applied.lock().unwrap().is_empty());
+    client.finish().await;
+}
+
+#[tokio::test]
+async fn oversized_lines_are_refused_without_corrupting_the_connection() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let mut bytes = vec![b'x'; (1 << 20) + 1];
+    bytes.push(b'\n');
+    bytes.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n");
+    let replies = frames(&control, &bytes).await;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["error"]["code"], -32600);
+    assert!(
+        replies[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exceeds")
+    );
+    assert_eq!(replies[1]["id"], 5);
+    assert!(replies[1]["result"].is_object());
 }
 
 #[tokio::test]

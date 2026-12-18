@@ -5,6 +5,10 @@ pub mod support;
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{
+    SinkExt, StreamExt,
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+};
 use musadesk::{
     control::{
         Action, ControlHandle, ResultMsg, SessionEvent, SessionState, Update, start_control,
@@ -14,10 +18,6 @@ use musadesk::{
         Brain, BrainEvent, BrainInput, Ctx, ModelBundle, ModelCapabilities, ModelError,
         ProfileConfig, Target, aggregate, brain, speech,
     },
-};
-use futures::{
-    SinkExt, StreamExt,
-    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -50,6 +50,7 @@ async fn adapter() -> (TcpListener, Arc<dyn Brain>) {
         endpoint: Some(format!("ws://{}", listener.local_addr().unwrap())),
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     };
     let brain = brain::build(&profile, Some("fixture")).unwrap();
 
@@ -494,6 +495,7 @@ async fn duplex() -> (Arc<support::Harness>, ControlHandle, Socket) {
         endpoint: None,
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     };
     let control = start_control(
         support::config(),
@@ -763,6 +765,7 @@ async fn aggregate_cancellation_is_not_a_live_interruption_even_with_the_same_re
             endpoint: Some(format!("ws://{}", listener.local_addr().unwrap())),
             thinking: None,
             reasoning_effort: None,
+            allow_custom_endpoint_with_key: false,
         },
         Some("fixture"),
     )

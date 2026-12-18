@@ -1,6 +1,6 @@
 //! The only writer of session state. Slow work is polled alongside input and
 //! HUD events. A second operation cannot start until the first one has drained.
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
@@ -116,6 +116,13 @@ pub(super) struct Owner {
     last_escape: Option<Instant>,
     takeover_until: Option<Instant>,
     repeats: gate::RepeatGuard,
+    /// Rolling text typed in this generation, so the gate can judge
+    /// type-then-Enter and commands split across actions as one act.
+    typed_buffer: String,
+    typed_at: Option<Instant>,
+    /// Session-remembered owner approvals (`gate::remember_key`): only exact
+    /// safe app launches / URL origins, never destructive or point/Enter.
+    approved: HashSet<String>,
     pending: Option<Pending>,
     active_command: Option<String>,
     hud_command: Option<Arc<str>>,
@@ -161,6 +168,9 @@ impl Owner {
             last_escape: None,
             takeover_until: None,
             repeats: gate::RepeatGuard::default(),
+            typed_buffer: String::new(),
+            typed_at: None,
+            approved: HashSet::new(),
             pending: None,
             active_command: None,
             hud_command: None,
@@ -411,6 +421,8 @@ impl Owner {
     fn retire_generation(&mut self) {
         self.partial(String::new());
         self.repeats.reset();
+        self.typed_buffer.clear();
+        self.typed_at = None;
         self.active_command = None;
         self.hud_command = None;
         self.review_observation = None;
@@ -435,6 +447,12 @@ impl Owner {
     }
 
     async fn interrupt(&mut self, state: SessionState) -> Result<(), ControlError> {
+        // A physical takeover, stop or edit revokes remembered approvals:
+        // the owner taking the desktop back must not leave standing consent
+        // behind for the next agent turn.
+        if matches!(state, Paused | Terminated | Editing) {
+            self.approved.clear();
+        }
         let leaving_running = self.status.state == Running && state == Listening;
         self.overlay.invalidate_feedback(self.status.generation_id);
         self.retire_generation();
@@ -695,6 +713,55 @@ impl Owner {
         })
     }
 
+    /// Gate context from owner state: foreground window of the last
+    /// observation plus recently typed text (stale typing is not context for
+    /// a later, unrelated Enter).
+    fn gate_context(&self) -> gate::Context<'_> {
+        const TYPED_CONTEXT_WINDOW: Duration = Duration::from_secs(120);
+        gate::Context {
+            active_window: self.last.as_ref().and_then(|o| o.active_window.as_ref()),
+            recent_typed: self
+                .typed_at
+                .filter(|at| at.elapsed() <= TYPED_CONTEXT_WINDOW)
+                .filter(|_| !self.typed_buffer.is_empty())
+                .map(|_| self.typed_buffer.as_str()),
+        }
+    }
+
+    /// Record an action that is about to execute in the rolling typed
+    /// buffer. Enter (or typed text carrying a newline) submits, so it
+    /// clears the buffer; Space is part of the text.
+    fn note_typed(&mut self, update: &Update) {
+        if gate::is_enter_key(update) {
+            self.typed_buffer.clear();
+            self.typed_at = None;
+            return;
+        }
+        if gate::is_backspace_key(update) {
+            self.typed_buffer.pop();
+            self.typed_at = Some(Instant::now());
+            return;
+        }
+        if let Some(fragment) = gate::typed_fragment(update) {
+            if fragment.contains(['\n', '\r']) {
+                self.typed_buffer.clear();
+                self.typed_at = None;
+                return;
+            }
+            if self.gate_context().recent_typed.is_none() {
+                self.typed_buffer.clear();
+            }
+            self.typed_buffer.push_str(&fragment);
+            // Keep only the tail: enough to judge a split command and to
+            // show the owner what Enter would submit.
+            let excess = self.typed_buffer.chars().count().saturating_sub(512);
+            if excess > 0 {
+                self.typed_buffer = self.typed_buffer.chars().skip(excess).collect();
+            }
+            self.typed_at = Some(Instant::now());
+        }
+    }
+
     async fn submit(&mut self, envelope: Envelope, update: Update, reply: Destination) {
         if let Some(rejected) = self.reject(&envelope, &update) {
             self.respond(reply, rejected);
@@ -727,11 +794,35 @@ impl Owner {
             self.respond(reply, result);
             return;
         }
-        let gate = gate::classify(
+        let mut gate = gate::classify_in(
             &update,
             self.status.next_seq - 1,
             self.config.review_timeout,
+            self.gate_context(),
         );
+        if matches!(gate, Gate::Review { .. }) {
+            // A remembered approval covers only the exact safe launch/origin
+            // the owner already confirmed (see gate::remember_key); blocked
+            // and destructive actions never reach this downgrade. An instant
+            // `open <url>` is the owner's own exact typed command, which a
+            // model cannot fabricate, so it needs no second confirmation —
+            // but only for the same narrow safe URLs `remember_key` accepts:
+            // a destructive path (`/delete`, `/pay`), a query or a
+            // non-public origin is still reviewed.
+            let safe_key = gate::remember_key(&update);
+            let remembered = safe_key
+                .as_ref()
+                .is_some_and(|key| self.approved.contains(key));
+            let own_instant_url = self.instant_turn
+                && safe_key.is_some()
+                && matches!(
+                    &update,
+                    Update::SemanticAction { intent, .. } if intent == "open_url"
+                );
+            if remembered || own_instant_url {
+                gate = Gate::Allow;
+            }
+        }
         if let Gate::Block(reason) = gate {
             self.respond(reply, Ok(ResultMsg::Failed(reason)));
             return;
@@ -756,6 +847,7 @@ impl Owner {
             self.propose(update, reply, review_id, deadline);
             return;
         }
+        self.note_typed(&update);
         self.execute(update, reply);
     }
 

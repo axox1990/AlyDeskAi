@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{SinkExt, StreamExt, TryStreamExt, channel::mpsc::unbounded, stream};
 use musadesk::{
     control::{Action, ResultMsg, Update},
     desktop::{NormPoint, Observation, Rect},
@@ -10,7 +11,6 @@ use musadesk::{
     },
     overlay::OverlayShape,
 };
-use futures::{SinkExt, StreamExt, TryStreamExt, channel::mpsc::unbounded, stream};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -64,6 +64,7 @@ fn profile(listener: &TcpListener, adapter: &str) -> ProfileConfig {
         endpoint: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     }
 }
 
@@ -150,7 +151,7 @@ async fn deepseek_fast_uses_low_detail_and_replays_only_fast_messages() {
         assert_eq!(body["stream"], true);
         assert!(body.get("extra_body").is_none() && body.get("reasoning_effort").is_none());
         assert!(!body["tools"].as_array().unwrap().is_empty());
-        let content = &body["messages"][0]["content"];
+        let content = &body["messages"][1]["content"];
         assert_eq!(content[0]["text"], "Where?");
         assert_eq!(content[1]["image_url"]["detail"], "low");
         let data = content[1]["image_url"]["url"]
@@ -165,8 +166,8 @@ async fn deepseek_fast_uses_low_detail_and_replays_only_fast_messages() {
             .await;
         let second = Request::read(&listener).await;
         let messages = second.json()["messages"].clone();
-        assert_eq!(messages[1], json!({"role":"assistant","content":"Up ↑"}));
-        assert_eq!(messages[2], json!({"role":"user","content":"again"}));
+        assert_eq!(messages[2], json!({"role":"assistant","content":"Up ↑"}));
+        assert_eq!(messages[3], json!({"role":"user","content":"again"}));
         second.chat(&[json!({"content":"ok"})], "stop").await;
     });
     let events = run(
@@ -230,7 +231,7 @@ async fn thinking_replays_every_assistant_and_serializes_batched_tools_across_st
 
         let tools = Request::read(&listener).await;
         let body = tools.json();
-        assert_eq!(body["messages"][1]["reasoning_content"], "  line\nβ\t ");
+        assert_eq!(body["messages"][2]["reasoning_content"], "  line\nβ\t ");
         tools.chat(&[
             json!({"reasoning_content":"first "}),
             json!({"tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"text","arguments":"{\"text\":"}}]}),
@@ -243,23 +244,24 @@ async fn thinking_replays_every_assistant_and_serializes_batched_tools_across_st
         let other = Request::read(&listener).await;
         let body = other.json();
         assert_eq!(body["thinking"], json!({"type":"disabled"}));
-        assert_eq!(body["messages"], json!([{"role":"user","content":"fast"}]));
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1], json!({"role":"user","content":"fast"}));
         other.chat(&[json!({"content":"quick"})], "stop").await;
 
         let after = Request::read(&listener).await;
         let body = after.json();
-        assert_eq!(body["messages"].as_array().unwrap().len(), 6);
-        assert_eq!(body["messages"][3]["reasoning_content"], "first \n plan ");
-        assert_eq!(body["messages"][3]["tool_calls"][0]["id"], "a");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 7);
+        assert_eq!(body["messages"][4]["reasoning_content"], "first \n plan ");
+        assert_eq!(body["messages"][4]["tool_calls"][0]["id"], "a");
         assert_eq!(
-            body["messages"][3]["tool_calls"][1]["function"]["arguments"],
+            body["messages"][4]["tool_calls"][1]["function"]["arguments"],
             r#"{"text":"hello"}"#
         );
-        assert_eq!(body["messages"][4]["role"], "tool");
-        assert_eq!(body["messages"][4]["tool_call_id"], "a");
-        assert_eq!(body["messages"][5]["tool_call_id"], "b");
+        assert_eq!(body["messages"][5]["role"], "tool");
+        assert_eq!(body["messages"][5]["tool_call_id"], "a");
+        assert_eq!(body["messages"][6]["tool_call_id"], "b");
         assert!(
-            body["messages"][5]["content"]
+            body["messages"][6]["content"]
                 .as_str()
                 .unwrap()
                 .contains("try again")
@@ -269,11 +271,11 @@ async fn thinking_replays_every_assistant_and_serializes_batched_tools_across_st
         let last = Request::read(&listener).await;
         let body = last.json();
         let messages = body["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 8);
-        assert_eq!(messages[1]["reasoning_content"], "  line\nβ\t ");
-        assert_eq!(messages[3]["reasoning_content"], "first \n plan ");
-        assert_eq!(messages[6]["reasoning_content"], "next\n");
-        assert_eq!(messages[7]["tool_call_id"], "c");
+        assert_eq!(messages.len(), 9);
+        assert_eq!(messages[2]["reasoning_content"], "  line\nβ\t ");
+        assert_eq!(messages[4]["reasoning_content"], "first \n plan ");
+        assert_eq!(messages[7]["reasoning_content"], "next\n");
+        assert_eq!(messages[8]["tool_call_id"], "c");
         assert!(!body.to_string().contains("quick"));
         last.chat(
             &[json!({"reasoning_content":"final","content":"done"})],
@@ -414,7 +416,7 @@ async fn openai_resizes_and_replaces_screens_including_post_tool_images() {
     let server = tokio::spawn(async move {
         let first = Request::read(&listener).await;
         let body = first.json();
-        let image = &body["messages"][0]["content"][1]["image_url"];
+        let image = &body["messages"][1]["content"][1]["image_url"];
         assert_eq!(image["detail"], "auto");
         let jpeg = image["url"]
             .as_str()
@@ -430,11 +432,11 @@ async fn openai_resizes_and_replaces_screens_including_post_tool_images() {
         let post_tool = Request::read(&listener).await;
         let body = post_tool.json();
         let messages = body["messages"].as_array().unwrap();
-        assert_eq!(messages[0], json!({"role":"user","content":"look"}));
-        assert_eq!(messages[1]["tool_calls"][0]["id"], "inspect");
-        assert_eq!(messages[2]["tool_call_id"], "inspect");
-        assert_eq!(messages[3]["role"], "user");
-        let blocks = messages[3]["content"].as_array().unwrap();
+        assert_eq!(messages[1], json!({"role":"user","content":"look"}));
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "inspect");
+        assert_eq!(messages[3]["tool_call_id"], "inspect");
+        assert_eq!(messages[4]["role"], "user");
+        let blocks = messages[4]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["type"], "image_url");
         post_tool.chat(&[json!({"content":"seen"})], "stop").await;
@@ -444,17 +446,17 @@ async fn openai_resizes_and_replaces_screens_including_post_tool_images() {
         let fresh_messages = body["messages"].as_array().unwrap();
         assert_eq!(fresh_messages[..3], messages[..3]);
         assert_eq!(
-            fresh_messages[3],
+            fresh_messages[4],
             json!({"role":"user","content":"[prior screenshot omitted]"})
         );
-        assert_eq!(fresh_messages[5]["content"][1]["type"], "image_url");
+        assert_eq!(fresh_messages[6]["content"][1]["type"], "image_url");
         fresh.chat(&[json!({"content":"updated"})], "stop").await;
 
         let follow = Request::read(&listener).await;
         let body = follow.json();
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(&messages[..fresh_messages.len()], fresh_messages);
-        assert_eq!(messages[7], json!({"role":"user","content":"follow up"}));
+        assert_eq!(messages[8], json!({"role":"user","content":"follow up"}));
         follow.chat(&[json!({"content":"done"})], "stop").await;
     });
     run(
@@ -570,7 +572,7 @@ async fn ollama_streams_ndjson_and_round_trips_named_tool_results_without_cloud_
         let req = Request::read(&listener).await;
         assert!(req.head.starts_with("POST /api/chat "));
         assert!(!req.head.contains("authorization"));
-        assert!(req.json()["messages"][0]["images"][0].is_string());
+        assert!(req.json()["messages"][1]["images"][0].is_string());
         req.respond("application/x-ndjson",r#"{"message":{"role":"assistant","content":"Hi"},"done":false}
 {"message":{"role":"assistant","tool_calls":[{"function":{"name":"inspect","arguments":{}}}]},"done":false}
 {"message":{"role":"assistant","content":""},"done":true}
@@ -578,23 +580,23 @@ async fn ollama_streams_ndjson_and_round_trips_named_tool_results_without_cloud_
         let req = Request::read(&listener).await;
         let messages = &req.json()["messages"];
         assert_eq!(
-            messages[1]["tool_calls"][0]["function"]["arguments"],
+            messages[2]["tool_calls"][0]["function"]["arguments"],
             json!({})
         );
-        assert_eq!(messages[2]["tool_name"], "inspect");
-        assert_eq!(messages[2]["role"], "tool");
-        assert!(messages[2]["images"][0].is_string());
+        assert_eq!(messages[3]["tool_name"], "inspect");
+        assert_eq!(messages[3]["role"], "tool");
+        assert!(messages[3]["images"][0].is_string());
         let done = r#"{"message":{"role":"assistant","content":"done"},"done":true}"#;
         req.respond("application/x-ndjson", done).await;
 
         let req = Request::read(&listener).await;
         let pruned = &req.json()["messages"];
-        assert_eq!(pruned[0], json!({"role":"user","content":"hi"}));
-        assert_eq!(pruned[1], messages[1]);
-        assert!(pruned[2].get("images").is_none());
-        assert_eq!(pruned[2]["tool_name"], "inspect");
-        assert_eq!(pruned[2]["content"], messages[2]["content"]);
-        assert!(pruned[4]["images"][0].is_string());
+        assert_eq!(pruned[1], json!({"role":"user","content":"hi"}));
+        assert_eq!(pruned[2], messages[2]);
+        assert!(pruned[3].get("images").is_none());
+        assert_eq!(pruned[3]["tool_name"], "inspect");
+        assert_eq!(pruned[3]["content"], messages[3]["content"]);
+        assert!(pruned[5]["images"][0].is_string());
         req.respond("application/x-ndjson", done).await;
     });
     let first = run(&*model, vec![BrainInput::Text("hi".into()), frame(1, 4, 4)]).await;
@@ -985,6 +987,7 @@ async fn gemini_live_reports_dns_failure_without_private_details() {
         endpoint: Some("wss://nonexistent.invalid.".into()),
         thinking: None,
         reasoning_effort: None,
+        allow_custom_endpoint_with_key: false,
     };
     let live = brain::build(&profile, Some("live-test")).unwrap();
     let ctx = Ctx {
@@ -1331,10 +1334,10 @@ async fn deepseek_advances_scene_only_with_accepted_screens_and_sees_tool_result
         let mut failed = Request::read(&listener).await;
         failed.stream.write_all(b"HTTP/1.1 400 Bad request\r\nContent-Length: 13\r\nConnection: close\r\n\r\nprivate-token").await.unwrap();
         let retry = Request::read(&listener).await;
-        assert_eq!(retry.json()["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(retry.json()["messages"].as_array().unwrap().len(), 4);
         retry.chat(&[json!({"tool_calls":[{"index":0,"id":"retry","function":{"name":"inspect","arguments":"{}"}}]})],"tool_calls").await;
         let follow = Request::read(&listener).await;
-        let message = &follow.json()["messages"][4];
+        let message = &follow.json()["messages"][5];
         assert_eq!(message["role"], "tool");
         assert_eq!(message["tool_call_id"], "retry");
         assert_eq!(message["content"][1]["image_url"]["detail"], "low");
@@ -1381,20 +1384,20 @@ async fn deepseek_prunes_tool_images_without_losing_reasoning_or_call_ids() {
             .await;
 
         let result = Request::read(&listener).await;
-        let content = &result.json()["messages"][2]["content"];
+        let content = &result.json()["messages"][3]["content"];
         assert_eq!(content[1]["type"], "image_url");
         let reply = [json!({"reasoning_content":"checked","content":"ok"})];
         result.chat(&reply, "stop").await;
 
         let next = Request::read(&listener).await;
         let messages = &next.json()["messages"];
-        assert_eq!(messages[1]["reasoning_content"], "inspect first");
+        assert_eq!(messages[2]["reasoning_content"], "inspect first");
         assert_eq!(
-            messages[2],
+            messages[3],
             json!({"role":"tool","tool_call_id":"look","content":content[0]["text"]})
         );
-        assert_eq!(messages[3]["reasoning_content"], "checked");
-        assert_eq!(messages[4]["content"][1]["type"], "image_url");
+        assert_eq!(messages[4]["reasoning_content"], "checked");
+        assert_eq!(messages[5]["content"][1]["type"], "image_url");
         next.chat(&reply, "stop").await;
     });
     run(
@@ -1421,7 +1424,7 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
     let server = tokio::spawn(async move {
         let first = Request::read(&listener).await;
         assert_eq!(
-            first.json()["messages"][0]["content"][1]["type"],
+            first.json()["messages"][1]["content"][1]["type"],
             "image_url"
         );
         let reply = [json!({"reasoning_content":"  plan\n","content":"ok"})];
@@ -1431,9 +1434,9 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
         let second = Request::read(&listener).await;
         let body = second.json();
         let messages = body["messages"].as_array().unwrap();
-        assert_eq!(messages[0], json!({"role":"user","content":"first"}));
-        assert_eq!(messages[1], assistant);
-        assert_eq!(messages[2]["content"][1]["type"], "image_url");
+        assert_eq!(messages[1], json!({"role":"user","content":"first"}));
+        assert_eq!(messages[2], assistant);
+        assert_eq!(messages[3]["content"][1]["type"], "image_url");
         let mut committed = messages.clone();
         committed.push(assistant.clone());
         second.chat(&reply, "stop").await;
@@ -1443,7 +1446,7 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
             let body = rejected.json();
             let messages = body["messages"].as_array().unwrap();
             let mut pruned = committed.clone();
-            pruned[2]["content"] = json!("second");
+            pruned[3]["content"] = json!("second");
             assert_eq!(messages[..committed.len()], pruned);
             assert_eq!(messages[committed.len()]["content"][1]["type"], "image_url");
             if http_error {
@@ -1774,10 +1777,9 @@ async fn sessions_and_takeovers_never_replay_unanswered_tools() {
             "reasoning_content":"pending", "tool_calls":[{"index":0,"id":"one","function":{"name":"inspect","arguments":"{}"}}]
         })],"tool_calls").await;
         let other = Request::read(&listener).await;
-        assert_eq!(
-            other.json()["messages"],
-            json!([{"role":"user","content":"other"}])
-        );
+        let other_messages = other.json()["messages"].clone();
+        assert_eq!(other_messages[0]["role"], "system");
+        assert_eq!(other_messages[1], json!({"role":"user","content":"other"}));
         other
             .chat(
                 &[json!({"reasoning_content":"other","content":"yes"})],
@@ -1786,9 +1788,9 @@ async fn sessions_and_takeovers_never_replay_unanswered_tools() {
             .await;
         let takeover = Request::read(&listener).await;
         let messages = &takeover.json()["messages"];
-        assert_eq!(messages.as_array().unwrap().len(), 3);
-        assert_eq!(messages[1]["reasoning_content"], "saved");
-        assert_eq!(messages[2]["content"], "resume");
+        assert_eq!(messages.as_array().unwrap().len(), 4);
+        assert_eq!(messages[2]["reasoning_content"], "saved");
+        assert_eq!(messages[3]["content"], "resume");
         assert!(!messages.to_string().contains("pending"));
         takeover
             .chat(
@@ -1835,10 +1837,9 @@ async fn cancelling_a_stalled_response_releases_the_session_for_the_next_generat
         let stalled = Request::read(&listener).await;
         cancel.cancel();
         let next = Request::read(&listener).await;
-        assert_eq!(
-            next.json()["messages"],
-            json!([{"role":"user","content":"next"}])
-        );
+        let next_messages = next.json()["messages"].clone();
+        assert_eq!(next_messages[0]["role"], "system");
+        assert_eq!(next_messages[1], json!({"role":"user","content":"next"}));
         next.chat(&[json!({"content":"ok"})], "stop").await;
         drop(stalled);
     });
@@ -2031,7 +2032,8 @@ async fn chat_finishes_one_executed_action_and_replays_the_real_result() {
             }
             let next = Request::read(&listener).await;
             let messages = &next.json()["messages"];
-            assert_eq!(messages[1]["role"], "assistant");
+            let assistant = if adapter == "anthropic" { 1 } else { 2 };
+            assert_eq!(messages[assistant]["role"], "assistant");
             let result = if adapter == "anthropic" {
                 assert_eq!(messages.as_array().unwrap().len(), 3);
                 assert_eq!(messages[0]["content"][1]["type"], "image");
@@ -2043,18 +2045,18 @@ async fn chat_finishes_one_executed_action_and_replays_the_real_result() {
                 assert_eq!(blocks[1], json!({"type":"text","text":"again"}));
                 &blocks[0]["content"]
             } else {
-                assert_eq!(messages.as_array().unwrap().len(), 4);
-                assert_eq!(messages[2]["role"], "tool");
-                assert_eq!(messages[3]["content"], "again");
+                assert_eq!(messages.as_array().unwrap().len(), 5);
+                assert_eq!(messages[3]["role"], "tool");
+                assert_eq!(messages[4]["content"], "again");
                 if adapter == "ollama" {
-                    assert_eq!(messages[2]["tool_name"], "clear");
+                    assert_eq!(messages[3]["tool_name"], "clear");
                 } else {
-                    assert_eq!(messages[2]["tool_call_id"], "t");
+                    assert_eq!(messages[3]["tool_call_id"], "t");
                 }
                 if adapter == "deepseek-chat" {
-                    assert_eq!(messages[1]["reasoning_content"], "original");
+                    assert_eq!(messages[2]["reasoning_content"], "original");
                 }
-                &messages[2]["content"]
+                &messages[3]["content"]
             };
             let result: Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
             assert_eq!(result["status"], "executed");
@@ -2200,7 +2202,7 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
                 .await;
             if !finish {
                 let next = Request::read(&listener).await;
-                assert_eq!(next.json()["messages"][2]["tool_call_id"], "t");
+                assert_eq!(next.json()["messages"][3]["tool_call_id"], "t");
                 next.chat(&[json!({"content":"checked"})], "stop").await;
             }
         });
@@ -2267,12 +2269,12 @@ async fn fragmented_calls_replay_only_their_own_signature_and_use_the_latest_bat
             .await;
         let req = Request::read(&listener).await;
         let messages = &req.json()["messages"];
-        let calls = &messages[1]["tool_calls"];
+        let calls = &messages[2]["tool_calls"];
         assert_eq!(calls[0]["extra_content"], extra);
         assert!(calls[1].get("extra_content").is_none());
-        assert_eq!(messages[2]["tool_call_id"], "a");
-        assert_eq!(messages[3]["tool_call_id"], "b");
-        let url = messages[4]["content"][0]["image_url"]["url"]
+        assert_eq!(messages[3]["tool_call_id"], "a");
+        assert_eq!(messages[4]["tool_call_id"], "b");
+        let url = messages[5]["content"][0]["image_url"]["url"]
             .as_str()
             .unwrap();
         let jpeg = STANDARD.decode(url.split_once(',').unwrap().1).unwrap();

@@ -59,42 +59,44 @@ Bring **any model** (`DeepSeek`, `Gemini 4 Live`, `Ollama`, local GPU workers, o
 
 ## Download
 
-### Let your coding agent install and wire it
+> **No published MusaDesk releases yet.** Do not install the upstream
+> DeskDive binary expecting MusaDesk: the fork's installers deliberately
+> refuse to fetch upstream releases (security audit H7). Build from this
+> fork instead.
 
-Paste this into Claude Code, Codex, Cursor, or OpenCode (or install the skill directly with `npx skills add lymvista/DeskDive`):
-
-```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `musadesk doctor --json`, and add the `deskdive` stdio entry from `musadesk mcp --print-config` without modifying existing providers or environment variables.
-```
-
-### Install directly or download a release binary
+### Build from source (Rust 1.89+)
 
 ```sh
-# Linux or macOS
-curl -fsSL https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.sh | sh
-
-# From source (Rust 1.89+)
-cargo install --locked --git https://github.com/lymvista/DeskDive
+cargo build --release --locked
+./target/release/musadesk doctor
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex
+cargo build --release --locked
+.\target\release\musadesk.exe doctor
 ```
 
-Direct [`v0.3.0` release](https://github.com/lymvista/DeskDive/releases/tag/v0.3.0) downloads ([`SHA256SUMS`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/SHA256SUMS)):
+### Installers (once MusaDesk releases exist)
 
-| Platform | Direct download | Target triple |
-| --- | --- | --- |
-| Windows x64 | [`deskdive-x86_64-pc-windows-msvc.zip`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/deskdive-x86_64-pc-windows-msvc.zip) | `x86_64-pc-windows-msvc` |
-| macOS Apple Silicon | [`deskdive-aarch64-apple-darwin.tar.gz`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/deskdive-aarch64-apple-darwin.tar.gz) | `aarch64-apple-darwin` |
-| macOS Intel | [`deskdive-x86_64-apple-darwin.tar.gz`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/deskdive-x86_64-apple-darwin.tar.gz) | `x86_64-apple-darwin` |
-| Linux x86_64 | [`deskdive-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/deskdive-x86_64-unknown-linux-gnu.tar.gz) | `x86_64-unknown-linux-gnu` |
-| Linux ARM64 | [`deskdive-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/lymvista/DeskDive/releases/download/v0.3.0/deskdive-aarch64-unknown-linux-gnu.tar.gz) | `aarch64-unknown-linux-gnu` |
+`scripts/install.sh` / `scripts/install.ps1` download a `musadesk` release
+archive plus `SHA256SUMS` and verify the checksum before installing. They
+require `MUSADESK_BASE_URL` to name the HTTPS base URL of a MusaDesk release
+you trust, and refuse non-HTTPS base URLs; there is no default download
+source and no source-build fallback:
+
+```sh
+MUSADESK_BASE_URL=https://example.com/musadesk/releases/download/v0.1.0 sh scripts/install.sh
+```
+
+```powershell
+$env:MUSADESK_BASE_URL = 'https://example.com/musadesk/releases/download/v0.1.0'
+.\scripts\install.ps1
+```
 
 - **Windows first run**: Binaries are not Authenticode-signed yet. Verify the archive against `SHA256SUMS` if desired, and click **More info -> Run anyway** if SmartScreen prompts.
 - **macOS setup**: See [docs/macos.md](docs/macos.md) for Gatekeeper clearance (`xattr -d com.apple.quarantine`), Screen Recording + Accessibility permissions, notch placement, and macOS 14+ `ScreenCaptureKit` details.
-- **Linux X11 / Wayland**: Primarily tested on Linux X11; Wayland desktops with XWayland work automatically, and `--features wayland` capture is documented in [docs/wayland.md](docs/wayland.md) (`v0.3.0` Linux x86_64 binaries are built on Ubuntu 24.04 for `GLIBC 2.39` compatibility).
+- **Linux X11 / Wayland**: Primarily tested on Linux X11; Wayland desktops with XWayland work automatically, and `--features wayland` capture is documented in [docs/wayland.md](docs/wayland.md).
 
 ---
 
@@ -150,7 +152,7 @@ DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA
 
 ## Use MusaDesk from coding agents (MCP)
 
-`musadesk mcp` exposes desktop observation, gated actions, and overlays over newline-delimited JSON-RPC on `stdin`/`stdout` (pass `musadesk mcp --headless` to keep desktop tools active without rendering the HUD pill). Run `musadesk mcp --print-config` to get your canonical binary path:
+`musadesk mcp` exposes desktop observation, gated actions, and overlays over newline-delimited JSON-RPC on `stdin`/`stdout`. Actions require the envelope issued by a recent `desktop_observe` on the same connection (re-observe after each action; blind or stale actions are refused), and no MCP tool can resume a paused/stopped session — that is local-HUD only. Headless operation (desktop tools active without the HUD pill, so no on-screen Stop/Confirm) is refused unless explicitly acknowledged: `musadesk mcp --headless --headless-i-understand-the-risk`, which prints a warning banner on stderr. Run `musadesk mcp --print-config` to get your canonical binary path:
 
 - **OpenCode**: Paste the `mcp.servers.deskdive` block printed by `musadesk mcp --print-config`.
 - **Claude Code (`.mcp.json`) / Cursor (`.cursor/mcp.json`)**:
@@ -167,11 +169,10 @@ DeskDive's default runtime (`motor = "direct"`, `verify = "os"`) has **zero CUDA
 | MCP tool | Purpose |
 | --- | --- |
 | `desktop_observe` | Capture a HUD-excluded PNG screenshot and display geometry (`monitor_id`, `max_size` optional). |
-| `desktop_act` | Submit one pointer/key/wait action or semantic update (`envelope` fences stale coordinates; destructive clicks pause at `Confirm`). |
-| `overlay_annotate` | Draw temporary click-through highlights (`circle`, `box`, `arrow`, `label`) or clear the canvas with an empty list. |
+| `desktop_act` | Submit one pointer/key/wait action or semantic update. The fresh `envelope` from the latest `desktop_observe` is required; destructive clicks pause at `Confirm`. |
+| `overlay_annotate` | Draw temporary click-through highlights (`circle`, `box`, `arrow`, `label`) or clear the canvas with an empty list. Requires the fresh observe `envelope`. |
 | `session_status` | Read the current control state (`Active`, `Paused`, `Reviewing`, etc.) and revision counters. |
-| `session_resume` | Resume a paused or stopped session explicitly. |
-| `session_stop` | Halt automation, release held keys/buttons, and flush pending audio immediately. |
+| `session_stop` | Halt automation, release held keys/buttons, and flush pending audio immediately. Resuming afterwards is local-HUD only; MCP cannot undo a stop. |
 
 ---
 

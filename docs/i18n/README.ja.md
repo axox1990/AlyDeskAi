@@ -1,3 +1,5 @@
+> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+
 <div align="center">
 
 <picture>
@@ -180,7 +182,6 @@ DeskDive の既定ランタイム（`motor = "direct"`, `verify = "os"`）は **
 | `desktop_act` | ポインタ・キーボード・待機操作またはセマンティック更新を 1 つ実行します（`envelope` で古い座標を拒否し、破壊的クリックは `Confirm` で停止）。 |
 | `overlay_annotate` | クリックスルーのハイライト注釈（`circle`、`box`、`arrow`、`label`）を描画します。空リストで消去します。 |
 | `session_status` | 現在の制御状態（`Active`、`Paused`、`Reviewing` など）とリビジョンカウンタを読み取ります。 |
-| `session_resume` | 一時停止または停止状態のセッションを明示的に再開します。 |
 | `session_stop` | 自動操作を停止し、押下中のキー・ボタンを解放して保留中の音声を即座に破棄します。 |
 
 ---

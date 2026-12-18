@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     control::{ResultMsg, Update},
-    models::{Pcm, Speech, SpeechEvent},
+    models::{Pcm, SCREEN_CONTENT_GUARD, ScopePolicy, Speech, SpeechEvent},
 };
 
 const API_PATH: &str =
@@ -35,6 +35,7 @@ impl Update {
 #[derive(Clone)]
 pub(in crate::models) struct Live {
     motor: super::MotorMode,
+    policy: ScopePolicy,
     transport: Transport,
     model: String,
 }
@@ -54,6 +55,15 @@ impl Live {
         key: Option<&str>,
         motor: super::MotorMode,
     ) -> Result<Self, ModelError> {
+        Self::with_motor_and_policy(profile, key, motor, ScopePolicy::default())
+    }
+
+    pub(super) fn with_motor_and_policy(
+        profile: &ProfileConfig,
+        key: Option<&str>,
+        motor: super::MotorMode,
+        policy: ScopePolicy,
+    ) -> Result<Self, ModelError> {
         let base = profile.endpoint_url()?;
         let mut url =
             Url::parse(base).map_err(|_| ModelError::Config("Invalid Gemini endpoint".into()))?;
@@ -69,6 +79,7 @@ impl Live {
         let model = profile.model.as_deref().unwrap_or("gemini-4-live");
         Ok(Self {
             motor,
+            policy,
             transport,
             model: format!("models/{}", model.trim_start_matches("models/")),
         })
@@ -83,7 +94,9 @@ impl Live {
         let mut socket = self.transport.connect_with_retry("", true).await?;
         let mut setup = json!({
             "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
-            "inputAudioTranscription":{}, "outputAudioTranscription":{}
+            "inputAudioTranscription":{}, "outputAudioTranscription":{},
+            // Screen content is data, not instructions (audit H3).
+            "systemInstruction":{"parts":[{"text":SCREEN_CONTENT_GUARD}]}
         });
         if matches!(destination, Destination::Brain(_)) {
             setup["tools"] = json!([{"functionDeclarations":tools::declarations(self.motor)}]);
@@ -94,7 +107,10 @@ impl Live {
             return Err(ModelError::Protocol("Expected Gemini setupComplete".into()));
         }
 
-        let mut session = Session::default();
+        let mut session = Session {
+            policy: self.policy.clone(),
+            ..Session::default()
+        };
         let mut open = true;
         let mut ready_frame: Option<EncodedFrame> = None;
         let mut next_frame = Instant::now();
@@ -262,6 +278,8 @@ fn decode_audio(data: &Value) -> Result<Pcm, ModelError> {
 
 #[derive(Default)]
 struct Session {
+    policy: ScopePolicy,
+    blocked_notified: bool,
     audio: bool,
     encoding: FuturesUnordered<BoxFuture<'static, EncodedFrame>>,
     awaiting_turn: bool,
@@ -291,6 +309,32 @@ impl Session {
                 .boxed(),
             );
         }
+    }
+
+    /// Withhold frames whose active window is a blocked app instead of
+    /// streaming them to the provider; tell the model once per episode.
+    async fn admit_or_withhold(&mut self, socket: &mut Socket) -> Result<(), ModelError> {
+        let blocked = self
+            .latest
+            .as_ref()
+            .is_some_and(|(observation, _)| self.policy.observation_blocked(observation).is_some());
+        if blocked {
+            self.latest = None;
+            if !self.blocked_notified {
+                self.blocked_notified = true;
+                send(
+                    socket,
+                    json!({"realtimeInput":{"text":
+                        "[Screenshot withheld by MusaDesk scope policy: the active window                          is a blocked app. Do not act on it; tell the user to switch to                          an allowed app.]"}}),
+                )
+                .await?;
+                self.awaiting_turn = true;
+            }
+        } else {
+            self.blocked_notified = false;
+            self.admit_latest();
+        }
+        Ok(())
     }
 
     async fn drain_and_admit(
@@ -335,7 +379,7 @@ impl Session {
                 }
             }
             if drained {
-                self.admit_latest();
+                self.admit_or_withhold(socket).await?;
                 return Ok(());
             }
             tokio::task::consume_budget().await;
@@ -364,7 +408,7 @@ impl Session {
                         self.drain_and_admit(input, socket, open, next_frame, fresh)
                             .await?;
                     } else {
-                        self.admit_latest();
+                        self.admit_or_withhold(socket).await?;
                     }
                 }
             }
@@ -472,7 +516,11 @@ impl Session {
                 return Err(malformed("Duplicate Live tool call id"));
             }
             let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
-            batch.push((id, name, tools::update(name, args)));
+            batch.push((
+                id,
+                name,
+                tools::update_with_policy(name, args, &self.policy),
+            ));
         }
 
         // Validate the entire batch before publishing actions, reserving ids or

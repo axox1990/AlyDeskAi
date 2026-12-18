@@ -3,8 +3,8 @@ pub mod fixture;
 #[path = "control_support.rs"]
 pub mod support;
 
-use musadesk::{control::*, desktop::*, models::*, overlay::*, ui_copy::ERR_DRIFT_CANCELLED};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::pending, poll, stream};
+use musadesk::{control::*, desktop::*, models::*, overlay::*, ui_copy::ERR_DRIFT_CANCELLED};
 use serde_json::json;
 use std::{
     sync::{
@@ -50,7 +50,7 @@ fn click(point: NormPoint, count: u8) -> Primitive {
 }
 
 #[tokio::test(start_paused = true)]
-async fn horizontal_glides_ease_out_and_land_once_across_negative_coordinates_and_gaps() {
+async fn horizontal_glides_follow_an_s_curve_and_land_once_across_negative_coordinates_and_gaps() {
     for (width, gap) in [
         (1, false),
         (4, false),
@@ -69,12 +69,17 @@ async fn horizontal_glides_ease_out_and_land_once_across_negative_coordinates_an
             .await
             .unwrap();
         let mut steps = vec![];
-        let mut x = -300.;
+        let (mut x, mut y) = (-300., -20.);
         loop {
             match events.next().await.unwrap().unwrap().kind {
                 InputKind::Motion { dx, dy } => {
-                    assert!(dx > 0. && dy == 0.);
+                    // Human-like glide: monotonic along the travel axis,
+                    // with a bounded perpendicular bow that returns to
+                    // the axis for the exact landing.
+                    assert!(dx >= 0., "dx {dx}");
                     x += dx;
+                    y += dy;
+                    assert!((y + 20.).abs() <= 19., "bow deviation {}", y + 20.);
                     assert!(!gap || !(-150. ..50.).contains(&x));
                     steps.push(dx);
                 }
@@ -83,12 +88,24 @@ async fn horizontal_glides_ease_out_and_land_once_across_negative_coordinates_an
             }
         }
         assert_eq!(x, -300. + f64::from(width - 1));
+        assert_eq!(y, -20.);
         if width <= 4 {
             assert_eq!(steps.len(), usize::from(width > 1));
         }
         if width == 538 && !gap {
-            assert_eq!(steps.len(), 12);
-            assert!(steps.windows(2).all(|w| w[0] > w[1]));
+            // Minimum-jerk S-curve at 120 Hz: step sizes rise to a
+            // mid-travel peak, then fall, instead of easing out from
+            // full speed.
+            assert!(steps.len() > 12, "{steps:?}");
+            let peak = steps
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
+            assert!(peak > 0 && peak < steps.len() - 1, "{steps:?}");
+            assert!(steps[..=peak].windows(2).all(|w| w[0] <= w[1]), "{steps:?}");
+            assert!(steps[peak..].windows(2).all(|w| w[0] >= w[1]), "{steps:?}");
         }
     }
 }
@@ -179,19 +196,31 @@ async fn drag_presses_synchronously_and_keeps_exact_axis_totals() {
         action.await.unwrap();
         let mut total = (0., 0.);
         let mut down = false;
+        // Travel axis and its perpendicular: the human-like bow may move
+        // either axis backwards while returning to the line, but progress
+        // along the travel axis is monotonic and the perpendicular
+        // deviation stays within the bow cap (plus rounding).
+        let travel = (349. * to.x, 174. * to.y);
+        let distance = travel.0.hypot(travel.1);
+        let axis = (travel.0 / distance, travel.1 / distance);
+        let mut progress = 0.;
         while let Some(Some(event)) = events.next().now_or_never() {
             match event.unwrap().kind {
                 InputKind::Button { pressed, .. } => down = pressed,
                 InputKind::Motion { dx, dy } if down => {
-                    assert_eq!(dx > 0., to.x > 0.);
-                    assert_eq!(dy > 0., to.y > 0.);
+                    assert!(dx * axis.0 + dy * axis.1 >= 0., "step ({dx}, {dy})");
                     total.0 += dx;
                     total.1 += dy;
+                    let along = total.0 * axis.0 + total.1 * axis.1;
+                    assert!(along >= progress, "{along} < {progress}");
+                    progress = along;
+                    let deviation = (total.0 * -axis.1 + total.1 * axis.0).abs();
+                    assert!(deviation <= 19., "bow deviation {deviation}");
                 }
                 _ => {}
             }
         }
-        assert_eq!(total, (349. * to.x, 174. * to.y));
+        assert_eq!(total, travel);
         assert!(!down);
     }
 }
@@ -240,6 +269,24 @@ async fn submit(control: &ControlHandle, action: Action) -> Result<ResultMsg, Co
     control
         .submit(envelope(&control.status().await?), Update::Ready(action))
         .await
+}
+
+/// Submit, confirming via the status `review_id` if the gate holds the
+/// action for owner review (point click/drag). Returns whether it was
+/// reviewed, since a confirmed action applies against the confirmation
+/// re-capture (observation 2 in these harnesses, not 1).
+async fn submit_confirmed(control: &ControlHandle, action: Action) -> bool {
+    let result = submit(control, action).await.unwrap();
+    if matches!(result, ResultMsg::Nack { .. }) {
+        let status = control.status().await.unwrap();
+        assert_eq!(status.state, SessionState::Reviewing);
+        control
+            .confirm_review(status.review_id.unwrap())
+            .await
+            .unwrap();
+        return true;
+    }
+    false
 }
 
 #[tokio::test(start_paused = true)]
@@ -615,14 +662,33 @@ async fn explicit_targets_bypass_motor_and_query_fallbacks_only_locate() {
             true,
         ),
     ] {
+        // A reviewed drag that still needs grounding locates against
+        // the confirmation re-capture (frame 2); every other locate
+        // runs against the initial frame.
+        let motor_frame = if matches!(
+            action,
+            Action::Drag {
+                from: Target::Point(_),
+                to: Target::Query(_)
+            }
+        ) {
+            2
+        } else {
+            1
+        };
         let io = harness(vec![MotorEvent::Target {
-            observation_id: 1,
+            observation_id: motor_frame,
             point: END,
             bounds: None,
         }]);
         let control = io.start().await;
-        submit(&control, action).await.unwrap();
-        assert_eq!(*io.applied.lock().unwrap(), [(1, expected)]);
+        // Point clicks/drags bypass the motor but not the owner: they
+        // are held for review and apply against the re-captured frame.
+        let reviewed = submit_confirmed(&control, action).await;
+        assert_eq!(
+            *io.applied.lock().unwrap(),
+            [(if reviewed { 2 } else { 1 }, expected)]
+        );
         let goals = io.goals.lock().unwrap();
         if locate {
             assert_eq!(*goals, [MotorGoal::Locate { query: query() }]);
@@ -706,7 +772,10 @@ async fn thousand_coordinates_project_into_the_roi_and_never_clamp() {
         );
     }
     for req in requests.await.unwrap() {
-        let prompt = req.body["messages"][0]["content"][0]["text"]
+        // messages[0] is the screen-content system guard; the grounding
+        // prompt is the user message after it.
+        assert_eq!(req.body["messages"][0]["role"], "system");
+        let prompt = req.body["messages"][1]["content"][0]["text"]
             .as_str()
             .unwrap();
         assert!(

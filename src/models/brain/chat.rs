@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     control::{Evidence, ResultMsg, Update},
-    models::Verdict,
+    models::{SCREEN_CONTENT_GUARD, ScopePolicy, Verdict},
 };
 use tools::FinishOnSuccess;
 
@@ -72,6 +72,29 @@ impl Protocol {
         Ok(())
     }
 
+    /// Text stand-in when a screenshot is withheld by the scope policy.
+    fn attach_note(&self, turn: &mut Vec<Value>, note: &str) -> Result<(), ModelError> {
+        let last = turn.last_mut().ok_or_else(invalid_response)?;
+        match self {
+            Self::Ollama => {
+                let text = last["content"].as_str().unwrap_or_default().to_owned();
+                last["content"] = json!(format!("{text}\n{note}"));
+            }
+            Self::Anthropic | Self::DeepSeek(_) | Self::OpenAI { .. } => {
+                let part = json!({"type":"text","text":note});
+                if matches!(self, Self::OpenAI { .. }) && last["role"] == "tool" {
+                    turn.push(json!({"role":"user","content":[part]}));
+                } else if let Some(blocks) = last["content"].as_array_mut() {
+                    blocks.push(part);
+                } else {
+                    let text = last["content"].take();
+                    last["content"] = json!([{"type":"text","text":text},part]);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn prune_images(&self, messages: &mut [Value]) {
         const OMITTED: &str = "[prior screenshot omitted]";
         for message in messages {
@@ -112,6 +135,7 @@ impl Protocol {
 #[derive(Clone)]
 pub(super) struct Chat {
     motor: super::MotorMode,
+    policy: ScopePolicy,
     protocol: Protocol,
     transport: Transport,
     model: String,
@@ -247,10 +271,11 @@ impl Transcript {
 }
 
 impl Chat {
-    pub(super) fn new_with_motor(
+    pub(super) fn new_with_motor_and_policy(
         profile: &ProfileConfig,
         api_key: Option<&str>,
         motor: super::MotorMode,
+        policy: ScopePolicy,
     ) -> Result<Self, ModelError> {
         let (protocol, model) = match profile.adapter.as_str() {
             "deepseek-chat" => (
@@ -288,6 +313,7 @@ impl Chat {
         }
         Ok(Self {
             motor,
+            policy,
             protocol,
             transport,
             model: profile.model.as_deref().unwrap_or(model).to_owned(),
@@ -301,9 +327,13 @@ impl Chat {
         turn: &[Value],
         events: &Events<BrainEvent>,
     ) -> Result<Reply, ModelError> {
+        // Anthropic takes the guard as its top-level `system` field (see
+        // anthropic::request); the chat protocols take a system message.
+        let system = (!matches!(self.protocol, Protocol::Anthropic))
+            .then(|| json!({"role":"system","content":SCREEN_CONTENT_GUARD}));
         let mut payload = json!({
             "model":self.model, "stream":true,
-            "messages":messages.iter().chain(turn).collect::<Vec<_>>(),
+            "messages":system.iter().chain(messages).chain(turn).collect::<Vec<_>>(),
         });
         if let Protocol::DeepSeek(mode) = &self.protocol {
             mode.configure(&mut payload);
@@ -412,7 +442,8 @@ impl Chat {
             if call.id.is_empty() || calls[..index].iter().any(|prior| prior.id == call.id) {
                 return Err(invalid_response());
             }
-            let (update, finish) = tools::chat_update(&call.name, call.args()?)?;
+            let (update, finish) =
+                tools::chat_update_with_policy(&call.name, call.args()?, &self.policy)?;
             updates.push(update);
             if calls.len() == 1 {
                 finish_rule = finish;
@@ -520,8 +551,17 @@ impl Brain for Chat {
                 if let Some((o, revision)) = screen.take() {
                     scene.observation_id = Some(o.observation_id);
                     scene.revision = revision;
-                    let image = media::jpeg(o.frame, client.protocol.image_limit()).await?;
-                    client.protocol.attach_image(&mut turn, image)?;
+                    if client.policy.observation_blocked(&o).is_some() {
+                        // Withhold the frame: the active window is a blocked
+                        // app (password manager/terminal/banking by default).
+                        client.protocol.attach_note(
+                            &mut turn,
+                            "[Screenshot withheld by MusaDesk scope policy: the active                              window is a blocked app. Do not act on it; tell the user                              to switch to an allowed app.]",
+                        )?;
+                    } else {
+                        let image = media::jpeg(o.frame, client.protocol.image_limit()).await?;
+                        client.protocol.attach_image(&mut turn, image)?;
+                    }
                 }
                 client
                     .respond(&ctx, &mut history, turn, scene, has_new_image, &events)

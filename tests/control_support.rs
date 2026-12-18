@@ -5,13 +5,6 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use musadesk::{
-    audio::{AudioBackend, AudioError},
-    control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
-    desktop::*,
-    models::*,
-    overlay::*,
-};
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::{
     StreamExt,
@@ -19,6 +12,13 @@ use futures::{
     stream::{self, BoxStream},
 };
 use image::RgbaImage;
+use musadesk::{
+    audio::{AudioBackend, AudioError},
+    control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
+    desktop::*,
+    models::*,
+    overlay::*,
+};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -65,6 +65,9 @@ pub struct Harness {
     pub pixel: AtomicU8,
     pub window: AtomicU64,
     pub fail_capture: AtomicBool,
+    /// Arm `fail_capture` as soon as the next primitive is applied, so a
+    /// test can fail only the post-action capture deterministically.
+    pub fail_capture_on_apply: AtomicBool,
     /// Capture works, but nothing can be injected, as on native Wayland today.
     pub capture_only: AtomicBool,
     pub stall_capture: AtomicBool,
@@ -189,6 +192,9 @@ impl DesktopBackend for Harness {
                 .lock()
                 .unwrap()
                 .push((observation_id, primitive));
+            if self.fail_capture_on_apply.load(Ordering::Relaxed) {
+                self.fail_capture.store(true, Ordering::Relaxed);
+            }
             Ok(Receipt {
                 observation_id,
                 started_at,
