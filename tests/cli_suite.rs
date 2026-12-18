@@ -7,7 +7,7 @@ fn help_describes_all_four_commands_and_their_options() {
     for (args, options) in [
         (
             vec!["--help"],
-            vec!["run", "doctor", "bench", "mcp", "--hud-top-offset"],
+            vec!["gui", "run", "doctor", "bench", "mcp", "--hud-top-offset"],
         ),
         (
             vec!["run", "--help"],
@@ -39,14 +39,14 @@ fn help_describes_all_four_commands_and_their_options() {
         let help = String::from_utf8(output.stdout).unwrap();
         let (usage, examples) = help.split_once("EXAMPLES").expect("missing examples");
         assert!(
-            (2..=3).contains(
+            (2..=4).contains(
                 &examples
                     .lines()
                     .filter(|s| s.trim().starts_with("musadesk "))
                     .count()
             )
         );
-        assert!(help.contains("https://github.com/lymvista/DeskDive"));
+        assert!(help.contains("https://github.com/axox1990/MusaDesk"));
         assert!(!help.contains("--demo"));
         for option in options {
             assert!(usage.contains(option), "Missing {option} in {args:?}");
@@ -1048,11 +1048,9 @@ fn picking_wayland_at_the_prompt_in_a_build_without_it_leaves_run_headless_worki
     assert!(output.contains("--features wayland"), "{output}");
     let saved = home.path().join(".config/musadesk/session");
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "wayland\n");
-    // The hint must be something that runs: a bare `deskdive --forget-session`
-    // is a usage error because a subcommand is required.
+    // The hint must be something that runs. (A bare `musadesk` now opens
+    // the GUI / interactive session, so it is not invoked here.)
     assert!(output.contains("musadesk run --forget-session"), "{output}");
-    let bare = Command::new(BIN).arg("--forget-session").output().unwrap();
-    assert_eq!(bare.status.code(), Some(2));
     let hinted = Command::new(BIN)
         .args(["run", "--forget-session", "--help"])
         .output()

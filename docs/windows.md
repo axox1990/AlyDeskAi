@@ -61,10 +61,15 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
 - Input uses `SendInput` with a human-like minimum-jerk glide at 120 Hz,
   click dwell, and adaptive text batching. Windows 11 Notepad is detected
   and kept on the slower per-character path that it handles reliably.
-- **Arabic text**: the console is set to UTF-8, but legacy PowerShell 5.1 /
-  conhost lacks bidirectional shaping, so Arabic replies can render
-  reversed there. Use Windows Terminal for correct Arabic display. This is a
-  console limitation, not a MusaDesk encoding bug.
+- **Arabic text**: use the floating GUI (double-click the exe, or
+  `musadesk gui`) — replies render inside it with correct Arabic RTL/bidi
+  shaping. Legacy PowerShell 5.1 / conhost lacks bidi shaping, so Arabic
+  can render reversed there; that is a console limitation, not an encoding
+  bug. The bubble expands on hover/click and collapses when the mouse
+  leaves (click to pin it open); typed and voice commands, replies, and
+  gate confirmations all appear in the panel. Voice needs
+  `GEMINI_API_KEY` (see README); without it the panel says so and typing
+  still works.
 
 ## Safety on Windows
 
@@ -75,8 +80,10 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
   password managers, and banking are blocked by default: screenshots of a
   blocked foreground window are withheld and typing into terminals is
   refused.
-- Moving the physical mouse, double-Escape, or the HUD Stop button halts
-  automation instantly; no MCP or relay client can undo a physical stop.
+- Plain mouse movement and scrolling never interrupt work. A deliberate
+  stop does: the floating GUI/HUD Stop button, double-Escape, or pressing a
+  mouse button / key outside MusaDesk's own windows. No MCP or relay
+  client can undo a local stop/pause.
 - Remote (relay) actions are confirm-all by default: each screenshot and
   action waits for your HUD confirmation naming the foreground app.
 

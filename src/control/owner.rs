@@ -336,6 +336,14 @@ impl Owner {
             Control::Resume(reply) => {
                 let _ = reply.send(self.resume().await);
             }
+            Control::Pause(reply) => {
+                let result = if self.status.state == Terminated {
+                    Ok(())
+                } else {
+                    self.interrupt(Paused).await
+                };
+                let _ = reply.send(result);
+            }
             Control::Interrupt(envelope, update, reply) => {
                 self.submit(envelope, update, reply.into(), false).await;
             }
@@ -400,14 +408,17 @@ impl Owner {
                 self.status.state == Reviewing
             }
             InputKind::Key { pressed, .. } => pressed,
-            // While reviewing, the user owns the pointer and must reach the Pill.
-            InputKind::Motion { dx, dy } => running && dx.hypot(dy) > self.config.deadband_px,
+            // Plain mouse movement and scrolling never interrupt: the
+            // owner must be able to move/hover (including over the
+            // floating GUI, which expands on hover) while work runs.
+            // Only a deliberate press outside our own windows, the
+            // double-Escape, or a local Stop button takes over.
+            InputKind::Motion { .. } | InputKind::Scroll { .. } => false,
             InputKind::Button {
                 pressed,
                 on_overlay,
                 ..
             } => pressed && !on_overlay,
-            InputKind::Scroll { delta } => delta != 0,
         };
         if takeover && (running || self.status.state == Reviewing) {
             let _ = self.interrupt(Paused).await;

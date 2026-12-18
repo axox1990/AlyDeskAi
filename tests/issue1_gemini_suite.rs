@@ -557,6 +557,14 @@ async fn duplex_correction_requires_local_confirm_then_barge_in_keeps_the_same_s
         }]}}),
     )
     .await;
+    // The GUI-facing Review event (exact summary) precedes the state.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        SessionEvent::Review { summary, .. } if !summary.is_empty()
+    ));
     assert!(matches!(
         timeout(Duration::from_secs(2), events.recv())
             .await
@@ -622,6 +630,14 @@ async fn live_withdrawal_during_review_prevents_execution_on_confirm() {
         ]}}),
     )
     .await;
+    // The GUI-facing Review event (exact summary) precedes the state.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        SessionEvent::Review { summary, .. } if !summary.is_empty()
+    ));
     assert!(matches!(
         timeout(Duration::from_secs(2), events.recv())
             .await

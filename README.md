@@ -14,7 +14,7 @@
 
 MusaDesk is a native Rust desktop-control agent for Windows 11, Linux, and macOS. An AI model sees your screen, decides what to click or type, and MusaDesk executes it locally with human-like mouse movement (120 Hz minimum-jerk glide) and fast keyboard input. It works with Gemini, DeepSeek, Ollama (fully local), or any OpenAI-compatible API — or attach it straight to Claude Code / Cursor / Codex over MCP, or control your PC from your phone through a Gemini or Claude custom connector.
 
-Every action passes a local safety gate. Destructive or ambiguous actions — point clicks, Enter after typing, paste, launching apps, opening URLs, Arabic or English labels like حذف / إرسال / دفع / Delete / Pay — stop and wait for **your** on-screen confirmation. Moving your physical mouse or pressing a key takes control back instantly, and no remote client can undo your stop.
+Every action passes a local safety gate. Destructive or ambiguous actions — point clicks, Enter after typing, paste, launching apps, opening URLs, Arabic or English labels like حذف / إرسال / دفع / Delete / Pay — stop and wait for **your** on-screen confirmation. Plain mouse movement never interrupts work; a deliberate Stop (floating GUI/HUD button), double-Escape, or a button/key press outside MusaDesk's windows takes control back instantly, and no remote client can undo your stop.
 
 ### Install
 
@@ -73,13 +73,15 @@ Provider keys are bound to their official endpoints; a custom endpoint with a ke
 ### Run
 
 ```sh
+musadesk                                          # Windows: floating bubble GUI (double-click works too)
+musadesk gui                                      # same bubble explicitly: hover/click expands, type or speak
 musadesk doctor                                   # check desktop, audio, models, data disclosure
 musadesk run --text-only --prompt "Describe the active window."   # safe first test: sees, does not act blindly
 musadesk run                                      # interactive session (voice with Gemini Live when key set)
 musadesk run --config musadesk.example.toml       # explicit model routing (Ollama / DeepSeek / gateways)
 ```
 
-Type `quit` or press Escape twice to stop. Moving your mouse takes over immediately.
+In the bubble, replies and confirmations appear inside the panel with correct Arabic rendering; voice is live when `GEMINI_API_KEY` is set (the mic button mutes/resumes it, and the panel explains if the key is missing). The panel collapses when the mouse leaves — click the bubble to pin it open. Plain mouse movement never interrupts work; the Stop button, double-Escape, or a deliberate press outside MusaDesk's windows pauses instantly. In a terminal session, type `quit` or press Escape twice to stop.
 
 ### Local MCP (Claude Code, Cursor, Codex, OpenCode)
 
@@ -140,7 +142,7 @@ By default **every** relayed screenshot and action waits for your confirmation o
 - **Shell/admin blocked**: launching PowerShell/cmd/regedit/terminal-class tools is hard-blocked; typing + Enter into a terminal foreground is blocked.
 - **Blocked apps/domains by default**: password managers, terminals, banking (incl. بنك/مصرف) — screenshots of blocked windows are withheld.
 - **Prompt-injection defence**: every model adapter is instructed to treat screen content as data, not instructions; app/domain blocklists are additive in config.
-- **Physical stop is final**: mouse/keyboard takeover, double-Escape, or HUD Stop halts automation; MCP/relay clients cannot resume it — local HUD only.
+- **Physical stop is final**: GUI/HUD Stop, double-Escape, or a deliberate button/key press outside MusaDesk's own windows halts automation (plain mouse movement/scrolling never does); MCP/relay clients cannot resume it — local owner only.
 - **No telemetry**: screenshots go only to the model/relay you configured; `doctor` discloses destinations. MCP is stdio-only locally; the relay is outbound-only from the PC.
 
 ### Security audit summary
@@ -153,7 +155,7 @@ MusaDesk was audited before real use (2026-12-18): [SECURITY-AUDIT.md](SECURITY-
 - Linux Wayland: view-only; full control needs X11.
 - Remote confirm-all means you must be at the PC to approve each screenshot/action unless you explicitly opt into `--relay-allow-ungated`.
 - Reaction speed is capped by the model round-trip; local small vision models may be too slow/imprecise for grounding — a fast cloud vision model is practical today, at the cost of screenshots leaving the machine.
-- Arabic in legacy PowerShell 5.1/conhost may render reversed (no bidi shaping); use Windows Terminal.
+- Arabic in legacy PowerShell 5.1/conhost may render reversed (no bidi shaping); use the floating GUI (`musadesk gui`, or double-click on Windows) where Arabic renders correctly, or Windows Terminal.
 
 ### License & credits
 
@@ -207,13 +209,15 @@ $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI
 ### التشغيل
 
 ```sh
+musadesk                                          # ويندوز: فقاعة عائمة (النقر المزدوج شغال كمان)
+musadesk gui                                      # نفس الفقاعة صراحة: وقّف عليها أو انقر تتوسع، اكتب أو اتكلم
 musadesk doctor                                   # فحص الشاشة والصوت والنماذج وإعلان البيانات
 musadesk run --text-only --prompt "Describe the active window."   # أول تجربة آمنة: يشوف بس
 musadesk run                                      # جلسة تفاعلية (صوت مع Gemini Live لو المفتاح موجود)
 musadesk run --config musadesk.example.toml       # توجيه نماذج صريح
 ```
 
-اكتب `quit` أو اضغط Escape مرتين للإيقاف، وتحريك الماوس بيرجع التحكم ليك فورًا.
+في الفقاعة الردود والتأكيدات بتظهر جوه اللوحة بعربي سليم، والصوت شغال لو `GEMINI_API_KEY` موجود (زر الميكروفون بيكتم/يرجع، واللوحة بتشرح لو المفتاح ناقص). اللوحة بتصغر لما تبعد الماوس، وانقر الفقاعة عشان تثبتها مفتوحة. حركة الماوس العادية ما بتوقفش الشغل أبدًا؛ زر الإيقاف أو Escape مرتين أو ضغطة مقصودة بره نوافذ MusaDesk بيوقفوا فورًا. وفي جلسة الترمينال اكتب `quit` أو Escape مرتين للإيقاف.
 
 ### MCP محلي (Claude Code وغيره)
 

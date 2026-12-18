@@ -347,7 +347,7 @@ async fn until_logged(io: &Harness, entry: &str) {
 }
 
 #[tokio::test]
-async fn only_physical_motion_over_the_deadband_cancels_even_a_blocked_actuator() {
+async fn mouse_movement_and_scroll_never_pause_but_a_deliberate_press_does() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
     submit(
@@ -372,9 +372,17 @@ async fn only_physical_motion_over_the_deadband_cancels_even_a_blocked_actuator(
         at: Instant::now(),
         kind: InputKind::Motion { dx: 300., dy: 300. },
     });
-    io.physical(InputKind::Motion { dx: 6., dy: 0. });
+    // Ordinary movement (however large) and scrolling never interrupt,
+    // including hovering over the floating GUI while it expands.
+    io.physical(InputKind::Motion { dx: 600., dy: 400. });
+    io.physical(InputKind::Scroll { delta: 3 });
     assert_eq!(control.status().await.unwrap().state, SessionState::Running);
-    io.physical(InputKind::Motion { dx: 5., dy: 5. });
+    // A deliberate press outside our own windows still takes over.
+    io.physical(InputKind::Button {
+        button: MouseButton::Left,
+        pressed: true,
+        on_overlay: false,
+    });
     let paused = until_state(&control, SessionState::Paused).await;
     assert!(paused.generation_id > before.generation_id);
     assert!(paused.scene_revision > before.scene_revision);
@@ -603,7 +611,17 @@ async fn cancellation_paths_discard_reviews_including_clicks_outside_the_hud() {
                 pressed: true,
                 on_overlay: false,
             }),
-            3 => io.physical(InputKind::Scroll { delta: 1 }),
+            3 => {
+                // Scrolling/moving while reading the prompt must not
+                // discard the review; cancel it deliberately instead.
+                io.physical(InputKind::Scroll { delta: 1 });
+                io.physical(InputKind::Motion { dx: 120., dy: 90. });
+                assert_eq!(
+                    control.status().await.unwrap().state,
+                    SessionState::Reviewing
+                );
+                control.cancel_review(id).await.unwrap();
+            }
             _ => io.physical(key("Escape")),
         }
         let status = until_state(&control, SessionState::Paused).await;
@@ -833,7 +851,11 @@ async fn timed_trajectory_applies_button_edges_and_scroll_once_at_capture_offset
 #[tokio::test(start_paused = true)]
 async fn physical_takeover_drops_remaining_motor_rows_during_held_drag() {
     let (io, control, pending) = trajectory().await;
-    io.physical(InputKind::Motion { dx: -10., dy: 0. });
+    io.physical(InputKind::Button {
+        button: MouseButton::Left,
+        pressed: true,
+        on_overlay: false,
+    });
     until_state(&control, SessionState::Paused).await;
     assert!(pending.await.unwrap().is_err());
     assert!(io.trace.lock().unwrap().contains(&"release"));
@@ -1582,15 +1604,14 @@ async fn with_stalled_audio(
 
 #[tokio::test(start_paused = true)]
 async fn physical_input_during_local_speech_cleanup_still_takes_over() {
+    // Movement/scroll are excluded on purpose: they never take over.
     for kind in [
         key("Key"),
-        InputKind::Motion { dx: 10., dy: 0. },
         InputKind::Button {
             button: MouseButton::Left,
             pressed: true,
             on_overlay: false,
         },
-        InputKind::Scroll { delta: 1 },
     ] {
         let io = Arc::new(Harness {
             capabilities: ModelCapabilities {

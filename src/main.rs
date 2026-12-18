@@ -8,7 +8,7 @@ use musadesk::{
     audio, bench,
     control::{self, ControlHandle},
     desktop::{self, DesktopBackend},
-    mcp,
+    gui, mcp,
     models::{
         ModelBundle,
         routing::{self, RoutingConfig},
@@ -27,13 +27,13 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  musadesk ", $command,)+ "\n\nDocumentation  https://github.com/lymvista/DeskDive")
+        concat!("EXAMPLES", $("\n  musadesk ", $command,)+ "\n\nDocumentation  https://github.com/axox1990/MusaDesk")
     };
 }
 
 #[derive(Parser)]
 #[command(version, about = "Control your desktop with text or voice.",
-    after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
+    after_help = examples!("gui", "doctor", "run --text-only", "mcp --print-config"))]
 struct Cli {
     /// Load model routes and profiles from a TOML file.
     #[arg(long, global = true, value_name = "TOML")]
@@ -59,12 +59,19 @@ struct Cli {
     #[arg(long, global = true)]
     forget_session: bool,
 
+    /// No subcommand (double-clicking the exe) opens the floating GUI
+    /// on Windows; elsewhere it starts an interactive voice session.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the floating MusaDesk bubble: hover/click to expand, type or
+    /// speak commands, replies and confirmations appear inside it.
+    /// Windows only for now; other platforms use `run` with the HUD.
+    #[command(after_help = examples!("gui"))]
+    Gui,
     /// Start an interactive session. Type quit or press Escape twice to stop.
     ///
     /// With no configuration file, voice uses Gemini Live when available.
@@ -187,6 +194,23 @@ fn hud_scale(value: &str) -> Result<f32, &'static str> {
         .ok_or("expected a finite HUD scale from 0.5 to 3.0")
 }
 
+/// What a bare `musadesk` (double-click) does.
+fn default_command() -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        Command::Gui
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::Run {
+            prompt: None,
+            text_only: false,
+            headless: false,
+            headless_i_understand_the_risk: false,
+        }
+    }
+}
+
 /// Whether invisible operation was explicitly accepted. `--headless` alone
 /// is refused (SECURITY-AUDIT.md H5): it hides the HUD Stop/Confirm while
 /// keeping desktop capture and input, so actions could execute invisibly.
@@ -241,31 +265,36 @@ impl Cli {
 
     #[cfg(any(target_os = "macos", test))]
     fn needs_appkit(&self) -> bool {
-        match self.command {
-            Command::Mcp { print_config, .. } => {
-                !print_config && !headless_mode(&self.command).unwrap_or(true)
+        match &self.command {
+            None | Some(Command::Gui) => true,
+            Some(Command::Mcp { print_config, .. }) => {
+                !print_config && !headless_mode(self.command.as_ref().unwrap()).unwrap_or(true)
             }
-            Command::Run { .. } | Command::Relay { .. } => {
-                !headless_mode(&self.command).unwrap_or(true)
+            Some(Command::Run { .. } | Command::Relay { .. }) => {
+                !headless_mode(self.command.as_ref().unwrap()).unwrap_or(true)
             }
-            Command::Doctor { .. } => true,
-            Command::Bench { gui, .. } => gui,
+            Some(Command::Doctor { .. }) => true,
+            Some(Command::Bench { gui, .. }) => *gui,
             #[cfg(all(target_os = "linux", feature = "wayland"))]
-            Command::Register { .. } => false,
+            Some(Command::Register { .. }) => false,
         }
     }
 
     fn routes(&self) -> Result<RoutingConfig, Error> {
         let text_only = matches!(
             self.command,
-            Command::Run {
+            Some(Command::Run {
                 text_only: true,
                 ..
-            }
+            })
         );
         let mut config = match &self.config {
             Some(file) => RoutingConfig::from_file(file)?,
-            None if matches!(self.command, Command::Run { .. } | Command::Doctor { .. }) => {
+            None if matches!(
+                self.command,
+                None | Some(Command::Gui | Command::Run { .. } | Command::Doctor { .. })
+            ) =>
+            {
                 RoutingConfig::interactive(text_only)
             }
             None => RoutingConfig::default(),
@@ -469,8 +498,11 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
     }
 }
 
-async fn execute(cli: Cli) -> Result<(), Error> {
-    if headless_mode(&cli.command)? {
+async fn execute(mut cli: Cli) -> Result<(), Error> {
+    if cli.command.is_none() {
+        cli.command = Some(default_command());
+    }
+    if headless_mode(cli.command.as_ref().unwrap())? {
         eprintln!("{HEADLESS_WARNING}");
     }
     #[cfg(target_os = "linux")]
@@ -486,22 +518,44 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         }
     }
     #[cfg(all(target_os = "linux", feature = "wayland"))]
-    if let Command::Register { overwrite } = &cli.command {
+    if let Some(Command::Register { overwrite }) = &cli.command {
         let path = musadesk::desktop::kwin::register_current(*overwrite)?;
         println!("Registered KWin desktop entry at {}", path.display());
         return Ok(());
     }
-    if let Command::Doctor { json } = cli.command {
+    if let Some(Command::Doctor { json }) = cli.command {
         return doctor::run(cli.routes(), json, cli.hud_options()).await;
     }
     let config = cli.routes()?;
     let models = routing::build_models(&config)?;
     #[cfg(target_os = "linux")]
-    let desktop = linux_desktop(&cli.command)?;
+    let desktop = linux_desktop(cli.command.as_ref().unwrap())?;
     #[cfg(not(target_os = "linux"))]
     let desktop = desktop::platform_desktop()?;
     let hud = cli.hud_options();
-    match cli.command {
+    match cli.command.unwrap() {
+        Command::Gui => {
+            // Voice is on whenever the speech route is live (Gemini key
+            // present); otherwise the panel itself explains what is
+            // missing instead of failing silently.
+            let voice_note = if models.capabilities.speech_input {
+                None
+            } else if config.routing.brain == "disabled" {
+                Some(
+                    "مفيش مفتاح نموذج، فالصوت والردود مش هيشتغلوا. حط GEMINI_API_KEY في ملف ~/.config/musadesk/env وافتح الأداة تاني."
+                        .into(),
+                )
+            } else {
+                Some(
+                    "محتاج GEMINI_API_KEY في ملف ~/.config/musadesk/env. الكتابة شغالة عادي."
+                        .into(),
+                )
+            };
+            let control = session(desktop, models, false, true, hud).await?;
+            let result = gui::run_gui(control.clone(), gui::GuiOptions { voice_note }).await;
+            control.stop().await?;
+            result?;
+        }
         Command::Run {
             prompt,
             text_only,
@@ -593,23 +647,83 @@ fn start(cli: Cli) -> Result<(), Error> {
     tokio::runtime::Runtime::new()?.block_on(execute(cli))
 }
 
+/// Double-clicking the exe gives it a fresh console nobody asked for.
+/// When this process is the console's only client (not launched from a
+/// terminal) and the GUI is what will open, detach so only the bubble
+/// shows. Returns true when detached, so a startup error can still be
+/// shown in a message box instead of vanishing.
+#[cfg(target_os = "windows")]
+fn detach_own_console(cli: &Cli) -> bool {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    if !matches!(cli.command, None | Some(Command::Gui)) {
+        return false;
+    }
+    let mut pids = [0u32; 2];
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), 2) };
+    if count == 1 {
+        unsafe { FreeConsole() != 0 }
+    } else {
+        false
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detach_own_console(_cli: &Cli) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn show_error_box(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "MusaDesk".encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn dispatch(cli: Cli) -> Result<(), Error> {
+    let detached = detach_own_console(&cli);
+    let result = dispatch_inner(cli);
+    if detached && let Err(error) = &result {
+        #[cfg(target_os = "windows")]
+        show_error_box(&error.to_string());
+        #[cfg(not(target_os = "windows"))]
+        let _ = error;
+    }
+    result
+}
+
+fn dispatch_inner(cli: Cli) -> Result<(), Error> {
     // Arabic/UTF-8 console output on Windows (no-op elsewhere). Encoding
     // only; legacy conhost bidi limits are documented in FORK-NOTES.md.
     relay::enable_utf8_console();
     // Refuse --headless alone before anything starts or is printed: a printed
     // config must not hand an MCP client a command that runs invisibly
     // without the explicit acknowledgement travelling with it.
-    let headless = headless_mode(&cli.command)?;
+    let headless = cli
+        .command
+        .as_ref()
+        .map(headless_mode)
+        .transpose()?
+        .unwrap_or(false);
     // Refuse a non-HTTPS relay URL before any session/HUD starts.
-    if let Command::Relay { url: Some(url), .. } = &cli.command {
+    if let Some(Command::Relay { url: Some(url), .. }) = &cli.command {
         relay::validate_relay_url(url)?;
     }
     // Printing a config must not start AppKit, initialize a desktop, or read credentials.
-    if let Command::Mcp {
-        print_config: true, ..
-    } = cli.command
-    {
+    if matches!(
+        cli.command,
+        Some(Command::Mcp {
+            print_config: true,
+            ..
+        })
+    ) {
         #[cfg(target_os = "linux")]
         if cli.forget_session {
             // Printing changes nothing, so forgetting would silently not happen.
@@ -681,7 +795,7 @@ fn main() -> ExitCode {
     match dispatch(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("DeskDive: {e}");
+            eprintln!("MusaDesk: {e}");
             ExitCode::FAILURE
         }
     }
@@ -715,7 +829,8 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
 
 #[test]
 fn headless_alone_is_refused_and_acknowledgement_implies_headless() {
-    let mode = |args: &[&str]| headless_mode(&Cli::try_parse_from(args).unwrap().command);
+    let mode =
+        |args: &[&str]| headless_mode(Cli::try_parse_from(args).unwrap().command.as_ref().unwrap());
     for args in [
         &["deskdive", "run", "--headless"][..],
         &["deskdive", "mcp", "--headless"][..],

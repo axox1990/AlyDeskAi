@@ -303,8 +303,22 @@ impl Watch {
                     WM_MBUTTONDOWN | WM_MBUTTONUP => MouseButton::Middle,
                     _ => return,
                 };
-                let on_overlay =
-                    unsafe { !GetPropW(WindowFromPoint(event.pt), PILL_PROPERTY).is_null() };
+                // Our own windows (HUD pill, floating GUI panel and its
+                // child controls) carry PILL_PROPERTY; walk up from the
+                // child control under the point so GUI clicks are never
+                // mistaken for a physical takeover.
+                let on_overlay = unsafe {
+                    let mut window = WindowFromPoint(event.pt);
+                    let mut own = false;
+                    while !window.is_null() {
+                        if !GetPropW(window, PILL_PROPERTY).is_null() {
+                            own = true;
+                            break;
+                        }
+                        window = GetParent(window);
+                    }
+                    own
+                };
                 InputKind::Button {
                     button,
                     pressed: matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN),

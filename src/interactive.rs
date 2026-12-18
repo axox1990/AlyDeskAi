@@ -84,6 +84,9 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                     eprintln!("{reason}");
                     failed = true;
                 }
+                SessionEvent::Review { summary, .. } => {
+                    eprintln!("Confirm action? {summary}");
+                }
             },
             line = lines.recv(), if !eof => {
                 let Some(line) = line else {

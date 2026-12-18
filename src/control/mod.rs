@@ -169,6 +169,13 @@ pub enum SessionEvent {
     State(SessionState),
     Text(String),
     Error(String),
+    /// A gate confirmation is pending. Only the matching local
+    /// confirm/cancel (HUD pill or floating GUI) can resolve it; the
+    /// summary is the exact action the owner is being asked about.
+    Review {
+        review_id: u64,
+        summary: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +251,7 @@ enum Control {
     Cancel(u64, Reply<()>),
     BeginEdit(Reply<()>),
     Resume(Reply<()>),
+    Pause(Reply<()>),
 }
 
 enum Request {
@@ -380,6 +388,14 @@ impl ControlHandle {
 
     pub async fn resume(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Resume).await
+    }
+
+    /// Owner pressed Stop in a local UI: pause immediately, cancel any
+    /// pending review/action and revoke remembered approvals, exactly
+    /// like a physical takeover. The session stays alive so the owner
+    /// can resume locally; nothing remote can undo this pause.
+    pub async fn pause(&self) -> Result<(), ControlError> {
+        ask(&self.controls, Control::Pause).await
     }
 
     pub async fn stop(&self) -> Result<(), ControlError> {

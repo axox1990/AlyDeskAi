@@ -102,6 +102,14 @@ impl Owner {
             tool_id: reply.command_id.take(),
             withdrawn: false,
         });
+        let _ = self.events.send(SessionEvent::Review {
+            review_id,
+            summary: self
+                .pending
+                .as_ref()
+                .map(|pending| pending.prompt.summary.clone())
+                .unwrap_or_default(),
+        });
         let mut scene = self.scene();
         let mut context = self.hud_context();
         let mut work = self.work();
@@ -145,6 +153,10 @@ impl Owner {
             prior_state,
             tool_id: None,
             withdrawn: false,
+        });
+        let _ = self.events.send(SessionEvent::Review {
+            review_id,
+            summary: "Remote screenshot request".into(),
         });
         let mut scene = self.scene();
         let context = self.hud_context();
@@ -199,6 +211,10 @@ impl Owner {
                 {
                     *held = Some(observation);
                 }
+                let _ = self.events.send(SessionEvent::Review {
+                    review_id: pending.prompt.review_id,
+                    summary: pending.prompt.summary.clone(),
+                });
                 self.pending = Some(pending);
                 // Re-present so the HUD shows the updated summary.
                 let _ = self.present().await;

@@ -287,7 +287,11 @@ async fn physical_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot_r
     let mut client = Client::start(&control);
     let acted = client.act_text("example").await;
     assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
-    io.physical(InputKind::Motion { dx: 8., dy: 0. });
+    io.physical(InputKind::Button {
+        button: musadesk::desktop::MouseButton::Left,
+        pressed: true,
+        on_overlay: false,
+    });
 
     let act = client
         .call("desktop_act", json!({"action":{"text":"example"}}))
