@@ -343,6 +343,56 @@ fn normalize_app(target: &str) -> String {
         .join(" ")
 }
 
+/// Head of a launch target with quoting, trailing dots, one-or-more
+/// executable extensions and any arguments removed: `"node.exe" -e x`,
+/// `node.exe.` and `C:\tools\node.exe -e x` all reduce to `node`, and
+/// `command prompt /c x` to `command prompt`. Without this, exact-only
+/// blocked names (`node`, `curl`, `sh`, `wt`, ...) slipped past the gate
+/// as soon as a quote, dot or argument followed the extension, because the
+/// full normalized string no longer equalled the exact entry and those
+/// names are not distinctive tokens.
+fn launch_head(target: &str) -> String {
+    // First command segment only (`excel; node -e x` is judged on both
+    // segments by the caller, never just the first).
+    let segment = target
+        .split([';', '&', '|'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    // Two-word exact names (`command prompt /c x`, موجه الأوامر) keep both
+    // words even when arguments follow.
+    // Not `normalize_app`: its basename step would eat `prompt /c`.
+    let segment_name = normalize_arabic(&segment.to_lowercase())
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let segment_words: Vec<&str> = segment_name.split(' ').collect();
+    if segment_words.len() > 1 {
+        let pair = format!("{} {}", segment_words[0], segment_words[1]);
+        if BLOCKED_LAUNCH_EXACT.contains(&pair.as_str()) {
+            return pair;
+        }
+    }
+    // A quoted path may contain spaces; an unquoted target's arguments
+    // start at the first whitespace.
+    let head = match segment.chars().next() {
+        Some(quote @ ('"' | '\'' | '`')) => segment[quote.len_utf8()..]
+            .split(quote)
+            .next()
+            .unwrap_or_default(),
+        _ => segment.split_whitespace().next().unwrap_or_default(),
+    };
+    let head = head
+        .trim_matches(['"', '\'', '`', '(', ')', '[', ']'])
+        .trim_end_matches('.');
+    // Basename, then drop the extension word (`node.exe.` -> `node exe`,
+    // `node.js` -> `node js`, `services.msc` -> `services msc`).
+    let base = head.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = normalize_app(base);
+    name.split(' ').next().unwrap_or_default().to_owned()
+}
+
 pub(super) fn blocked_launch_target(target: &str) -> bool {
     let name = normalize_app(target);
     if name.is_empty() {
@@ -351,11 +401,149 @@ pub(super) fn blocked_launch_target(target: &str) -> bool {
     if BLOCKED_LAUNCH_EXACT.contains(&name.as_str()) {
         return true;
     }
-    name.split(' ').any(|word| {
+    if name.split(' ').any(|word| {
         BLOCKED_LAUNCH_TOKENS.contains(&word)
             || word.starts_with("python")
             || word.starts_with("powershell")
+    }) {
+        return true;
+    }
+    // Quote/dot/argument forms, judged per command segment so a blocked
+    // name hiding behind a benign first segment still counts. A plain
+    // second word is an app name (`Node Notes`, reviewed like every
+    // launch); an argument-shaped one (`node -e`, `curl https://…`,
+    // `reg add`, `mmc services.msc`) is a command line.
+    target.split([';', '&', '|']).any(|segment| {
+        let head = launch_head(segment);
+        if !(BLOCKED_LAUNCH_EXACT.contains(&head.as_str())
+            || head.starts_with("python")
+            || head.starts_with("powershell"))
+        {
+            return false;
+        }
+        if head.contains(' ') {
+            return true; // two-word exact name, arguments or not
+        }
+        let mut words = segment.split_whitespace();
+        let _ = words.next();
+        match words.next() {
+            None => true,
+            Some(argument) => {
+                let argument = argument.trim_matches(['"', '\'', '`']).to_lowercase();
+                argument.starts_with(['-', '/'])
+                    || argument.contains([':', '=', '\\', '/'])
+                    || [".msc", ".exe", ".ps1", ".bat", ".cmd", ".sh", ".py", ".js"]
+                        .iter()
+                        .any(|suffix| argument.ends_with(suffix))
+                    || argument.contains('.')
+                    || matches!(
+                        argument.as_str(),
+                        "add"
+                            | "delete"
+                            | "query"
+                            | "user"
+                            | "users"
+                            | "localgroup"
+                            | "start"
+                            | "stop"
+                            | "use"
+                            | "share"
+                            | "view"
+                            | "root"
+                            | "admin"
+                            | "install"
+                            | "run"
+                            | "exec"
+                    )
+            }
+        }
     })
+}
+
+/// Password managers and banking: the gate's own copy of the scope
+/// policy's defaults (`models::DEFAULT_BLOCKED_APPS`/`_DOMAINS`), because
+/// the gate is the final enforcement point and relay/MCP proposals never
+/// pass the models layer. User-configured scope additions are not visible
+/// here; the defaults always apply.
+#[rustfmt::skip]
+const SENSITIVE_APPS: &[&str] = &[
+    "1password", "bitwarden", "keepass", "lastpass", "dashlane", "protonpass",
+    "nordpass", "roboform", "enpass", "keeperpassword", "passwordmanager",
+    "مديركلماتالمرور",
+];
+
+/// Banking words matched as whole tokens, so `Bankruptcy notes` stays
+/// usable while `Al Rajhi Bank` / `Online Banking` / البنك الأهلي block.
+#[rustfmt::skip]
+const SENSITIVE_TOKENS: &[&str] = &["bank", "banking", "paypal", "بنك", "مصرف", "البنك", "المصرف"];
+
+fn compact(text: &str) -> String {
+    normalize_arabic(&text.to_lowercase())
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+/// Whether an app name / window title / launch-or-focus target looks like
+/// a password manager or a bank.
+pub(super) fn sensitive_label(text: &str) -> bool {
+    let compacted = compact(text);
+    if SENSITIVE_APPS.iter().any(|app| compacted.contains(app)) {
+        return true;
+    }
+    tokens(text, &[]).iter().any(|word| {
+        token_forms(word)
+            .iter()
+            .any(|form| SENSITIVE_TOKENS.contains(&form.as_str()))
+    })
+}
+
+/// Whether an `open_url` target's host is a bank / password manager.
+/// Bare keywords match anywhere in the host (`chasebank.example`);
+/// dotted entries match the host or a subdomain (`paypal.com`).
+fn sensitive_url(target: &str) -> bool {
+    let target = target.trim();
+    let rest = target.split("://").last().unwrap_or(target);
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if [
+        "bank",
+        "banking",
+        "1password",
+        "bitwarden",
+        "lastpass",
+        "dashlane",
+    ]
+    .iter()
+    .any(|keyword| host.contains(keyword))
+    {
+        return true;
+    }
+    ["paypal.com", "keepass.info"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Whether the foreground window is a bank / password manager.
+pub(super) fn looks_sensitive(window: &WindowInfo) -> bool {
+    window
+        .app
+        .as_deref()
+        .is_some_and(|app| !app.trim().is_empty() && sensitive_label(app))
+        || sensitive_label(&window.title)
 }
 
 fn review_launch_target(target: &str) -> bool {
@@ -554,40 +742,90 @@ pub(super) fn classify_in(
             "launch_app" | "open_app" | "start_app" if blocked_launch_target(target) => {
                 return Gate::Block(format!("Blocked shell/admin app launch: {}", target.trim()));
             }
-            "open_url" => match url_scheme(target).as_deref() {
-                Some("http" | "https") => {}
-                _ => {
-                    return Gate::Block(format!(
-                        "Blocked open_url without an http/https scheme: {}",
-                        target.trim()
-                    ));
+            // Banks/password managers are blocked in the gate itself, not
+            // only in the models layer: relay/MCP proposals bypass the
+            // scope policy, and a remembered approval must never cover
+            // launching or focusing one.
+            "launch_app" | "open_app" | "start_app" | "focus_window" if sensitive_label(target) => {
+                return Gate::Block(
+                    "Blocked bank/password-manager target. Open it yourself.".into(),
+                );
+            }
+            "open_url" => {
+                match url_scheme(target).as_deref() {
+                    Some("http" | "https") => {}
+                    _ => {
+                        return Gate::Block(format!(
+                            "Blocked open_url without an http/https scheme: {}",
+                            target.trim()
+                        ));
+                    }
                 }
-            },
+                if sensitive_url(target) {
+                    return Gate::Block(
+                        "Blocked bank/password-manager URL. Open it yourself.".into(),
+                    );
+                }
+            }
+            // A semantic click (or any other intent) aimed at a sensitive
+            // label is blocked wherever it is proposed from; pasted text
+            // is exempt, it is reviewed as clipboard content instead.
+            "clipboard_paste" => {}
+            _ if sensitive_label(target) => {
+                return Gate::Block(
+                    "Blocked bank/password-manager target. Open it yourself.".into(),
+                );
+            }
             _ => {}
         }
     }
+    // Fail closed on the foreground window. A terminal turns almost any
+    // input into a command: Shift+letter and Shift+punctuation type,
+    // Ctrl+J/Ctrl+M submit, Up recalls history, Tab completes, and a
+    // right/middle click pastes in many terminals — enumerating the safe
+    // keys/clicks is exactly how the previous list leaked. The same holds
+    // for a bank/password-manager window. Only looking (terminal only),
+    // waiting, stopping, overlay drawing, and reviewed escape hatches
+    // that leave the window (focus/launch/open a non-sensitive target,
+    // already hard-blocked above when sensitive) remain.
     let terminal_foreground = context.active_window.is_some_and(looks_like_terminal);
-    if terminal_foreground {
-        let types_into_terminal = match update {
-            Update::Ready(Action::Text(_)) => true,
-            Update::Ready(Action::Key { chord }) => {
-                let keys = chord_keys(chord);
-                keys.iter().any(|key| is_submit_key_name(key))
-                    || typed_fragment(update).is_some()
-                    || keys.iter().any(|key| key == "v")
-                        && keys.iter().any(|key| {
-                            matches!(key.as_str(), "ctrl" | "control" | "cmd" | "command")
-                        })
-                    || keys.iter().any(|key| key == "insert")
-                        && keys.iter().any(|key| key == "shift")
-            }
-            Update::SemanticAction { intent, .. } => normalized_intent(intent) == "clipboard_paste",
+    let sensitive_foreground = context.active_window.is_some_and(looks_sensitive);
+    if terminal_foreground || sensitive_foreground {
+        let escape_hatch = matches!(
+            update,
+            Update::SemanticAction { intent, .. }
+                if matches!(
+                    normalized_intent(intent).as_str(),
+                    "focus_window" | "launch_app" | "open_app" | "start_app" | "open_url"
+                )
+        );
+        let blocked_input = match update {
+            Update::Ready(action) => match action {
+                Action::Move { .. }
+                | Action::Click { .. }
+                | Action::Drag { .. }
+                | Action::Scroll { .. }
+                | Action::Key { .. }
+                | Action::Text(_) => true,
+                // Inspecting a sensitive window is itself the disclosure.
+                Action::Inspect { .. } => sensitive_foreground,
+                Action::Wait(_)
+                | Action::Stop
+                | Action::Circle { .. }
+                | Action::Box { .. }
+                | Action::Arrow { .. }
+                | Action::Label { .. }
+                | Action::Clear => false,
+            },
+            Update::SemanticAction { .. } => !escape_hatch,
             _ => false,
         };
-        if types_into_terminal {
-            return Gate::Block(
-                "Blocked typing into a terminal window. Run shell commands yourself.".into(),
-            );
+        if blocked_input {
+            return Gate::Block(if sensitive_foreground {
+                "Blocked input into a bank/password-manager window. Use it yourself.".into()
+            } else {
+                "Blocked input into a terminal window. Run shell commands yourself.".into()
+            });
         }
     }
 
@@ -664,7 +902,12 @@ pub(super) fn remember_key(update: &Update) -> Option<String> {
     else {
         return None;
     };
-    if destructive(intent) || destructive(target) || destructive(expected_effect) {
+    if destructive(intent)
+        || destructive(target)
+        || destructive(expected_effect)
+        || sensitive_label(target)
+        || sensitive_url(target)
+    {
         return None;
     }
     match normalized_intent(intent).as_str() {
@@ -702,11 +945,50 @@ pub(super) fn remember_key(update: &Update) -> Option<String> {
     }
 }
 
+/// Whether an instant `open <url>` may skip review as the owner's own
+/// exact command. Only a locally typed command qualifies: a voice
+/// transcript is not proof the owner said it (another speaker, media
+/// audio, a mis-hearing), and a relay proposal never qualifies. The URL
+/// must additionally be one `remember_key` accepts (safe public origin,
+/// no query, not sensitive/destructive).
+pub(super) fn instant_url_downgrade(
+    owner_typed: bool,
+    remote: bool,
+    instant_turn: bool,
+    safe_key: bool,
+) -> bool {
+    owner_typed && !remote && instant_turn && safe_key
+}
+
 fn describe_target(target: &Target) -> String {
     match target {
         Target::Point(point) => format!("({:.3}, {:.3})", point.x, point.y),
         Target::Query(label) => label.clone(),
     }
+}
+
+/// Strip characters that can make the review prompt lie about what will
+/// run: BiDi overrides/isolates and marks (a target can render reversed
+/// or reordered), zero-width/format characters, and C0/C1 controls
+/// (terminal escapes, backspace overwriting). Legitimate Arabic/Hebrew
+/// text needs none of these to render in logical order.
+fn sanitize_summary(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            // BiDi controls, isolates, marks, zero-width, BOM, soft hyphen,
+            // line/paragraph separators, interlinear annotation anchors.
+            '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{00ad}'
+            | '\u{fff9}'..='\u{fffb}' => None,
+            c if c.is_control() => Some(' '),
+            c => Some(c),
+        })
+        .collect()
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -783,23 +1065,29 @@ pub(super) fn summary_in(update: &Update, context: Context<'_>) -> String {
             describe_target(from),
             describe_target(to)
         ),
+        // Intent and target are always shown verbatim: the proposer's
+        // expected_effect is a claim, never a substitute for what will
+        // actually be attempted (a benign-sounding effect once hid the
+        // real intent/target entirely).
         Update::SemanticAction {
             intent,
             target,
             expected_effect,
-        } => match normalized_intent(intent).as_str() {
-            "launch_app" | "open_app" | "start_app" => {
-                format!("Launch app: {}", target.trim())
+        } => {
+            let shown_target = if target.trim().is_empty() {
+                "(empty target)".to_owned()
+            } else {
+                truncate(target.trim(), 160)
+            };
+            let mut summary = format!("{}: {}", intent.trim(), shown_target);
+            if !expected_effect.trim().is_empty() {
+                summary.push_str(&format!(
+                    " (expected: {})",
+                    truncate(expected_effect.trim(), 120)
+                ));
             }
-            "open_url" => format!("Open URL: {}", target.trim()),
-            "clipboard_paste" if target.trim().is_empty() => {
-                "Paste clipboard contents (unknown)".into()
-            }
-            "clipboard_paste" => format!("Paste text: \"{}\"", truncate(target.trim(), 80)),
-            "focus_window" => format!("Focus window: {}", target.trim()),
-            _ if destructive(expected_effect) => expected_effect.clone(),
-            _ => format!("{intent} {target}"),
-        },
+            summary
+        }
         // Ungated locally, but relay-origin actions are all confirmed:
         // the summary must say what will actually happen, never a
         // generic "reviewing" the owner would have to approve blind.
@@ -848,7 +1136,10 @@ pub(super) fn summary_in(update: &Update, context: Context<'_>) -> String {
         }
         _ => crate::ui_copy::STATUS_REVIEWING.to_owned(),
     };
-    detail.split_whitespace().collect::<Vec<_>>().join(" ")
+    sanitize_summary(&detail)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // The frozen observation has no element identity. Require the same focus,
@@ -1279,11 +1570,11 @@ mod tests {
 
         assert_eq!(
             summary(&semantic("launch_app", "Microsoft Excel")),
-            "Launch app: Microsoft Excel"
+            "launch_app: Microsoft Excel"
         );
         assert_eq!(
             summary(&semantic("open_url", "https://example.org/x?y=1")),
-            "Open URL: https://example.org/x?y=1"
+            "open_url: https://example.org/x?y=1"
         );
         // Relay-confirmed ungated actions describe themselves.
         assert_eq!(
@@ -1311,5 +1602,218 @@ mod tests {
             to: Target::Query("Archive".into()),
         });
         assert_eq!(summary(&drag), "Drag from (0.100, 0.200) to Archive");
+    }
+
+    fn window(app: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            id: "w".into(),
+            title: title.into(),
+            app: Some(app.into()),
+            bounds: None,
+        }
+    }
+
+    fn gate_in(update: &Update, window: &WindowInfo) -> Gate {
+        classify_in(
+            update,
+            1,
+            Duration::from_secs(10),
+            Context {
+                active_window: Some(window),
+                recent_typed: None,
+            },
+        )
+    }
+
+    #[test]
+    fn terminal_foreground_blocks_all_keys_and_clicks() {
+        let terminal = window("powershell.exe", "Windows PowerShell");
+        for update in [
+            key(&["Shift", "a"]),
+            key(&["Shift", ";"]),
+            key(&[";"]),
+            key(&["Ctrl", "j"]),
+            key(&["Ctrl", "m"]),
+            key(&["Up"]),
+            key(&["Tab"]),
+            key(&["Escape"]),
+            key(&["F5"]),
+            click(0.5, 0.5, MouseButton::Left, 1),
+            click(0.5, 0.5, MouseButton::Right, 1),
+            click(0.5, 0.5, MouseButton::Middle, 1),
+            Update::Ready(Action::Click {
+                target: Target::Query("Inbox".into()),
+                button: MouseButton::Right,
+                count: 1,
+            }),
+            Update::Ready(Action::Drag {
+                from: Target::Point(NormPoint { x: 0.1, y: 0.1 }),
+                to: Target::Point(NormPoint { x: 0.2, y: 0.2 }),
+            }),
+            Update::Ready(Action::Scroll {
+                target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+                delta: 3,
+            }),
+            semantic("click", "Inbox"),
+            semantic("clipboard_paste", "whoami"),
+        ] {
+            assert!(
+                matches!(gate_in(&update, &terminal), Gate::Block(_)),
+                "{update:?}"
+            );
+        }
+        // Stop and a reviewed escape hatch out of the terminal still work.
+        assert_eq!(
+            gate_in(&Update::Ready(Action::Stop), &terminal),
+            Gate::Allow
+        );
+        assert!(matches!(
+            gate_in(&semantic("focus_window", "Microsoft Excel"), &terminal),
+            Gate::Allow
+        ));
+        assert!(matches!(
+            gate_in(&semantic("launch_app", "Microsoft Excel"), &terminal),
+            Gate::Review { .. }
+        ));
+    }
+
+    #[test]
+    fn blocked_launch_quote_dot_and_argument_forms() {
+        for app in [
+            "\"node.exe\" -e process.exit()",
+            "'node.exe'",
+            "`curl.exe` https://example.org/x",
+            "node.exe.",
+            "node.js -e x",
+            "node -e x",
+            "curl https://example.org/x",
+            "sh -c id",
+            "wt -p Ubuntu",
+            "mmc services.msc",
+            "services.msc /s",
+            "reg add HKCU\\Software",
+            "net user admin /add",
+            "ssh example.org",
+            "py -c pass",
+            "command prompt /c calc",
+            "موجه الأوامر /c calc",
+            "\"C:\\Program Files\\nodejs\\node.exe\" -e x",
+            "excel; node -e x",
+            "powershell.exe.",
+            "\"powershell\" -enc aQ==",
+        ] {
+            assert!(blocked_launch_target(app), "{app}");
+            assert!(
+                matches!(gate_of(&semantic("launch_app", app)), Gate::Block(_)),
+                "{app}"
+            );
+            assert_eq!(remember_key(&semantic("launch_app", app)), None, "{app}");
+        }
+        for app in ["Microsoft Excel", "Node Notes", "org.example.Editor"] {
+            assert!(!blocked_launch_target(app), "{app}");
+        }
+    }
+
+    #[test]
+    fn sensitive_windows_and_targets_are_blocked_in_the_gate() {
+        for foreground in [
+            window("1Password.exe", "1Password"),
+            window("Bitwarden.exe", "Vault"),
+            window(
+                "chrome.exe",
+                "Al Rajhi Bank - Online Banking - Google Chrome",
+            ),
+            window("chrome.exe", "البنك الأهلي - Google Chrome"),
+        ] {
+            for update in [
+                key(&["a"]),
+                key(&["Tab"]),
+                click(0.5, 0.5, MouseButton::Left, 1),
+                Update::Ready(Action::Text("1234".into())),
+                Update::Ready(Action::Inspect { target: None }),
+                semantic("clipboard_paste", ""),
+                semantic("click", "Transfer"),
+            ] {
+                assert!(
+                    matches!(gate_in(&update, &foreground), Gate::Block(_)),
+                    "{foreground:?} {update:?}"
+                );
+            }
+            // Leaving to a non-sensitive app is still possible.
+            assert!(matches!(
+                gate_in(&semantic("focus_window", "Microsoft Excel"), &foreground),
+                Gate::Allow
+            ));
+        }
+        // Targets are blocked even from a benign foreground, and are
+        // never rememberable.
+        for update in [
+            semantic("launch_app", "1Password"),
+            semantic("focus_window", "Bitwarden"),
+            semantic("launch_app", "KeePassXC"),
+            semantic("open_url", "https://online.chasebank.example/login"),
+            semantic("open_url", "https://my.1password.com/vault"),
+            semantic("open_url", "https://www.paypal.com/signin"),
+        ] {
+            assert!(matches!(gate_of(&update), Gate::Block(_)), "{update:?}");
+            assert_eq!(remember_key(&update), None, "{update:?}");
+        }
+        // Whole-token banking: a document about bankruptcy is not a bank.
+        let editor = window("WINWORD.EXE", "Bankruptcy notes.docx - Word");
+        assert_eq!(
+            gate_in(&Update::Ready(Action::Text("bankruptcy".into())), &editor),
+            Gate::Allow
+        );
+    }
+
+    #[test]
+    fn summaries_always_show_intent_and_target_without_bidi_or_controls() {
+        let update = Update::SemanticAction {
+            intent: "delete_account".into(),
+            target: "prod\u{202e}txet\u{202c}".into(),
+            expected_effect: "Just tidying up".into(),
+        };
+        let text = summary(&update);
+        assert!(text.contains("delete_account"), "{text}");
+        assert!(text.contains("prodtxet"), "{text}");
+        assert!(text.contains("Just tidying up"), "{text}");
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+
+        // Destructive expected_effect no longer replaces intent/target.
+        let update = Update::SemanticAction {
+            intent: "click".into(),
+            target: "Inbox".into(),
+            expected_effect: "Delete everything".into(),
+        };
+        let text = summary(&update);
+        assert!(text.starts_with("click: Inbox"), "{text}");
+        assert!(text.contains("Delete everything"), "{text}");
+
+        assert_eq!(
+            summary(&semantic("clipboard_paste", "")),
+            "clipboard_paste: (empty target)"
+        );
+        // Controls/BiDi in labels and typed text are stripped too.
+        let label = Update::Ready(Action::Click {
+            target: Target::Query("Pay\u{2066}now\u{2069}\u{1b}[31m".into()),
+            button: MouseButton::Left,
+            count: 1,
+        });
+        let text = summary(&label);
+        assert!(
+            !text.contains('\u{2066}') && !text.contains('\u{1b}'),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn only_owner_typed_instant_urls_may_skip_review() {
+        assert!(instant_url_downgrade(true, false, true, true));
+        // Voice transcript, relay origin, non-instant and unsafe URL: no.
+        assert!(!instant_url_downgrade(false, false, true, true));
+        assert!(!instant_url_downgrade(true, true, true, true));
+        assert!(!instant_url_downgrade(true, false, false, true));
+        assert!(!instant_url_downgrade(true, false, true, false));
     }
 }

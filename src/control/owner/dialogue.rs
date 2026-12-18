@@ -52,6 +52,14 @@ pub(super) struct Dialogue {
     finishing: bool,
     eof: bool,
     opening_generation: u64,
+    /// The one generation this stream's updates may be rebound into.
+    /// Set at open and explicitly re-armed only when a duplex barge-in
+    /// deliberately keeps the stream; any other generation bump leaves
+    /// its updates stale instead of resurrecting them forever.
+    bound_generation: u64,
+    /// A tool result could not be queued within the feedback cap; the
+    /// turn is failed at the next idle check rather than growing memory.
+    feedback_overflow: bool,
     pub deadline: Instant,
     pub input: mpsc::Sender<BrainInput>,
     _cancel: tokio_util::sync::DropGuard,
@@ -59,9 +67,13 @@ pub(super) struct Dialogue {
 
 impl Dialogue {
     fn bind_turn(&self, envelope: &mut Envelope, status: &ControlStatus) {
-        // The stream keeps its opening Ctx across interruptions. Rebind only
-        // that stream's updates, retaining any explicit frame/scene checks.
+        // The stream keeps its opening Ctx across a duplex barge-in.
+        // Rebind only that stream's updates, only into the generation the
+        // barge-in explicitly bound it to, retaining any explicit
+        // frame/scene checks. An update arriving after any other
+        // generation change is stale and stays stale.
         if envelope.generation_id == self.opening_generation
+            && status.generation_id == self.bound_generation
             && self.opening_generation != status.generation_id
         {
             envelope.generation_id = status.generation_id;
@@ -221,6 +233,21 @@ impl Dialogue {
         }
     }
 
+    /// Queue feedback under a hard cap: the queue never exceeds
+    /// `MAX_PENDING_FEEDBACK`, however many results arrive while the
+    /// brain is not consuming. Exceeding it records an overflow and the
+    /// turn fails with "Too many pending responses" at the next idle
+    /// check, instead of frames accumulating without bound.
+    fn queue_feedback(&mut self, item: BrainInput) {
+        self.flush_input();
+        if self.pending_feedback.len() >= MAX_PENDING_FEEDBACK {
+            self.feedback_overflow = true;
+            return;
+        }
+        self.pending_feedback.push_back(item);
+        self.flush_input();
+    }
+
     fn send_audio(&mut self, pcm: Vec<i16>) {
         if self.pending_audio.len() == MAX_PENDING_AUDIO {
             self.pending_audio.pop_front();
@@ -245,6 +272,13 @@ impl Dialogue {
     }
 }
 
+/// Voice may start or interrupt a turn only from Ready/Listening/Running.
+/// Paused/Editing/Reviewing/Terminated are owner-controlled states a
+/// transcript or audio onset must never resurrect.
+fn speech_may_act(state: SessionState) -> bool {
+    !blocked(state)
+}
+
 /// A barge-in cancels the reply, but the recognizer still owns the new utterance.
 pub(super) struct Microphone {
     pub events: Output<SpeechEvent>,
@@ -253,7 +287,13 @@ pub(super) struct Microphone {
 }
 
 impl Owner {
+    /// A locally typed command (HUD/CLI): its exact `open <url>` may skip
+    /// review as the owner's own words.
     pub(super) async fn command(&mut self, text: String, reply: Option<Reply<()>>) {
+        self.command_from(text, reply, true).await;
+    }
+
+    async fn command_from(&mut self, text: String, reply: Option<Reply<()>>, owner_typed: bool) {
         let instant = self
             .desktop
             .capabilities()
@@ -292,11 +332,17 @@ impl Owner {
             return;
         };
         self.hud_command = Some(Arc::from(text));
-        self.submit_instant(update, reply).await;
+        self.submit_instant(update, reply, owner_typed).await;
     }
 
-    pub(super) async fn submit_instant(&mut self, update: Update, reply: Option<Reply<()>>) {
+    pub(super) async fn submit_instant(
+        &mut self,
+        update: Update,
+        reply: Option<Reply<()>>,
+        owner_typed: bool,
+    ) {
         self.instant_turn = true;
+        self.instant_owner_typed = owner_typed;
         self.submit(
             Envelope {
                 session_id: self.status.session_id.clone(),
@@ -377,6 +423,8 @@ impl Owner {
             eof: false,
             deferred: VecDeque::new(),
             opening_generation: self.status.generation_id,
+            bound_generation: self.status.generation_id,
+            feedback_overflow: false,
             _cancel: cancel,
             deadline,
         });
@@ -412,6 +460,9 @@ impl Owner {
             brain.finishing = false;
             if self.interrupt(Running).await.is_ok() {
                 brain.deadline = Instant::now() + self.config.model_timeout;
+                // Deliberately keeping this duplex stream for the new
+                // utterance: bind its updates to exactly this generation.
+                brain.bound_generation = self.status.generation_id;
                 self.dialogue = Some(brain);
                 self.speech = microphone;
                 if let Err(error) = self.present().await {
@@ -453,16 +504,13 @@ impl Owner {
                 Ok(msg) => msg.clone(),
                 Err(error) => ResultMsg::Failed(error.to_string()),
             };
-            brain
-                .pending_feedback
-                .push_back(BrainInput::ToolResult { command_id, result });
+            brain.queue_feedback(BrainInput::ToolResult { command_id, result });
             if let Some(observation) = self.last.clone() {
-                brain.pending_feedback.push_back(BrainInput::Observation {
+                brain.queue_feedback(BrainInput::Observation {
                     observation,
                     scene_revision: self.status.scene_revision,
                 });
             }
-            brain.flush_input();
         }
         if let Some(caller) = reply.caller {
             let _ = caller.send(result);
@@ -568,7 +616,11 @@ impl Owner {
                     self.start_playback();
                 }
             }
-            BrainEvent::Finished => self.dialogue.as_mut().unwrap().finishing = true,
+            BrainEvent::Finished => {
+                if let Some(brain) = &mut self.dialogue {
+                    brain.finishing = true;
+                }
+            }
             BrainEvent::Interrupted => self.barge_in().await,
             BrainEvent::TextDelta(text) => {
                 let _ = self.events.send(SessionEvent::Text(text));
@@ -595,7 +647,7 @@ impl Owner {
 
     pub(super) async fn finish_if_idle(&mut self) -> bool {
         if let Some(brain) = &self.dialogue {
-            if brain.pending_feedback.len() > MAX_PENDING_FEEDBACK {
+            if brain.feedback_overflow || brain.pending_feedback.len() > MAX_PENDING_FEEDBACK {
                 self.brain_error("Too many pending responses").await;
                 return false;
             }
@@ -622,6 +674,7 @@ impl Owner {
             self.hud_command = None;
         }
         self.instant_turn = false;
+        self.instant_owner_typed = false;
         if self.speech.is_some() {
             self.status.state = Listening;
         } else {
@@ -680,6 +733,21 @@ impl Owner {
     }
 
     pub(super) async fn speech_event(&mut self, event: Option<Result<SpeechEvent, ModelError>>) {
+        // Voice must never resurrect a session the owner paused, is
+        // editing, is reviewing, or terminated: a transcript/audio onset
+        // in those states is ignored, however it was queued. Errors and
+        // EOF still clean up below.
+        if !speech_may_act(self.status.state)
+            && matches!(
+                event,
+                Some(Ok(SpeechEvent::Final(_)
+                    | SpeechEvent::Audio(_)
+                    | SpeechEvent::SpeechStarted))
+            )
+        {
+            self.partial(String::new());
+            return;
+        }
         let prompt = match event {
             Some(Ok(SpeechEvent::Partial(text))) => {
                 self.partial(text);
@@ -693,7 +761,10 @@ impl Owner {
                 if self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {
-                    self.command(text, None).await;
+                    // Voice-sourced: an instant `open <url>` heard here
+                    // is reviewed like a model proposal, never treated
+                    // as the owner's own typed command.
+                    self.command_from(text, None, false).await;
                     return;
                 }
                 BrainInput::Text(text)
@@ -715,7 +786,10 @@ impl Owner {
                     brain.send_audio(pcm);
                     return;
                 }
-                let gate = &mut self.speech.as_mut().unwrap().onset;
+                let Some(microphone) = &mut self.speech else {
+                    return;
+                };
+                let gate = &mut microphone.onset;
                 if audio_playing {
                     *gate = SpeechOnset::default();
                     return;
@@ -743,7 +817,9 @@ impl Owner {
             Some(Err(ModelError::DeadlineExceeded)) => {
                 self.partial(String::new());
                 self.speech = None;
-                self.listen();
+                if speech_may_act(self.status.state) {
+                    self.listen();
+                }
                 return;
             }
             None | Some(Err(_)) => {
@@ -1201,5 +1277,137 @@ mod speech_onset {
         }
         assert_eq!(gate.floor, 360.0);
         assert!(gate.push(vec![1_100; 4_800]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod dialogue_tests {
+    use super::*;
+
+    fn dialogue(opening: u64, bound: u64) -> Dialogue {
+        let (input, rx) = mpsc::channel(1);
+        // Keep the channel open but never drained.
+        std::mem::forget(rx);
+        Dialogue {
+            events: stream::empty().boxed().fuse().peekable(),
+            deferred: VecDeque::new(),
+            pending_feedback: VecDeque::new(),
+            pending_audio: VecDeque::new(),
+            finishing: false,
+            eof: false,
+            opening_generation: opening,
+            bound_generation: bound,
+            feedback_overflow: false,
+            deadline: Instant::now(),
+            input,
+            _cancel: CancellationToken::new().drop_guard(),
+        }
+    }
+
+    fn envelope(generation: u64) -> Envelope {
+        Envelope {
+            session_id: "s".into(),
+            generation_id: generation,
+            seq: 1,
+            command_id: "c".into(),
+            observation_id: None,
+            scene_revision: 0,
+        }
+    }
+
+    fn status(generation: u64) -> ControlStatus {
+        ControlStatus {
+            state: Running,
+            session_id: "s".into(),
+            generation_id: generation,
+            scene_revision: 9,
+            observation_id: None,
+            next_seq: 1,
+            review_id: None,
+        }
+    }
+
+    #[test]
+    fn bind_turn_only_rebinds_into_the_explicitly_bound_generation() {
+        // Duplex barge-in bound the stream to generation 2: rebinds.
+        let brain = dialogue(1, 2);
+        let mut update = envelope(1);
+        brain.bind_turn(&mut update, &status(2));
+        assert_eq!(update.generation_id, 2);
+        assert_eq!(update.scene_revision, 9);
+
+        // A later, unrelated generation bump does not resurrect it.
+        let mut stale = envelope(1);
+        brain.bind_turn(&mut stale, &status(3));
+        assert_eq!(stale.generation_id, 1);
+        assert_eq!(stale.scene_revision, 0);
+
+        // A stream never bound past its opening generation stays stale
+        // after any bump.
+        let brain = dialogue(1, 1);
+        let mut stale = envelope(1);
+        brain.bind_turn(&mut stale, &status(2));
+        assert_eq!(stale.generation_id, 1);
+
+        // Foreign generations are never rebound.
+        let brain = dialogue(1, 2);
+        let mut foreign = envelope(7);
+        brain.bind_turn(&mut foreign, &status(2));
+        assert_eq!(foreign.generation_id, 7);
+    }
+
+    #[test]
+    fn pending_feedback_is_capped_and_overflow_is_recorded() {
+        // Channel capacity 1 and never drained: the queue must cap.
+        let mut brain = dialogue(1, 1);
+        for index in 0..(MAX_PENDING_FEEDBACK + 20) {
+            brain.queue_feedback(BrainInput::ToolResult {
+                command_id: format!("c{index}"),
+                result: ResultMsg::Failed("x".into()),
+            });
+        }
+        assert!(brain.pending_feedback.len() <= MAX_PENDING_FEEDBACK);
+        assert!(brain.feedback_overflow);
+
+        // A full queue of observations likewise caps and overflows
+        // rather than accepting one more frame.
+        let mut brain = dialogue(1, 1);
+        // Fill the channel so flush_input cannot drain the queue.
+        let _ = brain.input.try_send(BrainInput::Text("x".into()));
+        for _ in 0..MAX_PENDING_FEEDBACK {
+            brain.pending_feedback.push_back(BrainInput::Observation {
+                observation: crate::desktop::Observation {
+                    observation_id: 1,
+                    captured_at: Instant::now(),
+                    frame: Arc::new(image::RgbaImage::new(1, 1)),
+                    bounds: crate::desktop::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                    monitors: Vec::new(),
+                    active_window: None,
+                    pointer: None,
+                },
+                scene_revision: 0,
+            });
+        }
+        brain.queue_feedback(BrainInput::ToolResult {
+            command_id: "overflow".into(),
+            result: ResultMsg::Failed("x".into()),
+        });
+        assert_eq!(brain.pending_feedback.len(), MAX_PENDING_FEEDBACK);
+        assert!(brain.feedback_overflow);
+    }
+
+    #[test]
+    fn speech_cannot_act_from_owner_controlled_states() {
+        for state in [Ready, Listening, Running] {
+            assert!(speech_may_act(state), "{state:?}");
+        }
+        for state in [Paused, Editing, Reviewing, Terminated] {
+            assert!(!speech_may_act(state), "{state:?}");
+        }
     }
 }

@@ -132,6 +132,10 @@ pub(super) struct Owner {
     has_partial: bool,
     review_observation: Option<u64>,
     instant_turn: bool,
+    /// The instant command was typed locally by the owner, not heard
+    /// through speech recognition. Only typed instant URLs may skip
+    /// review (see `gate::instant_url_downgrade`).
+    instant_owner_typed: bool,
     audio_queue: VecDeque<Vec<i16>>,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
@@ -180,6 +184,7 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
+            instant_owner_typed: false,
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,
@@ -438,6 +443,7 @@ impl Owner {
         self.hud_command = None;
         self.review_observation = None;
         self.instant_turn = false;
+        self.instant_owner_typed = false;
         self.audio_queue.clear();
         self.takeover_until = None;
         self.token.cancel();
@@ -595,7 +601,7 @@ impl Owner {
                         && caps.input_injection
                         && let Some(update) = instant::parse_browser(text, active)
                     {
-                        self.submit_instant(update, reply).await;
+                        self.submit_instant(update, reply, false).await;
                         return;
                     }
                 }
@@ -870,13 +876,15 @@ impl Owner {
                 && safe_key
                     .as_ref()
                     .is_some_and(|key| self.approved.contains(key));
-            let own_instant_url = !remote
-                && self.instant_turn
-                && safe_key.is_some()
-                && matches!(
-                    &update,
-                    Update::SemanticAction { intent, .. } if intent == "open_url"
-                );
+            let own_instant_url = gate::instant_url_downgrade(
+                self.instant_owner_typed,
+                remote,
+                self.instant_turn,
+                safe_key.is_some(),
+            ) && matches!(
+                &update,
+                Update::SemanticAction { intent, .. } if intent == "open_url"
+            );
             if remembered || own_instant_url {
                 gate = Gate::Allow;
             }

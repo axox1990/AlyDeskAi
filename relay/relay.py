@@ -34,6 +34,7 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import os
 import re
@@ -69,6 +70,12 @@ MAX_POLLERS_PER_DEVICE = 4         # concurrent long-polls per paired PC
 REFRESH_FAMILY_TTL = 90 * 24 * 3600  # absolute cap; rotation cannot extend forever
 STEP_UP_TTL = 15 * 60              # fresh owner login required to approve pairing/consent
 UNUSED_CLIENT_TTL = 3600           # never-authorized DCR clients are evictable after this
+MAX_SESSIONS = 20                  # owner sessions; oldest evicted past this
+MAX_CONCURRENT_REQUESTS = 128      # hard cap on handler threads
+HEADER_TIMEOUT = 10.0              # request line + headers must arrive within this
+BODY_TIMEOUT = 30.0                # per-read inactivity bound while reading a body
+MAX_HEADERS = 100
+MAX_HEADER_BYTES = 64 * 1024
 
 OBSERVE_MAX_W = 1280
 OBSERVE_MAX_H = 800
@@ -105,7 +112,21 @@ def now() -> float:
 # Format: pbkdf2_sha256$<iterations>$<salt_b64>$<derived_key_b64>
 # --------------------------------------------------------------------------
 
-def hash_password(password: str, iterations: int = 600_000) -> str:
+# OWASP-recommended work factor for PBKDF2-HMAC-SHA256. A stored hash
+# below this (or with a short salt / truncated derived key) is refused
+# outright rather than verified weakly: it guards remote PC control.
+PBKDF2_MIN_ITERATIONS = 600_000
+PBKDF2_MAX_ITERATIONS = 5_000_000
+PBKDF2_MIN_SALT_BYTES = 16
+PBKDF2_MIN_DK_BYTES = 32
+PBKDF2_MAX_DK_BYTES = 64
+
+
+def hash_password(password: str, iterations: int = PBKDF2_MIN_ITERATIONS) -> str:
+    if not (PBKDF2_MIN_ITERATIONS <= iterations <= PBKDF2_MAX_ITERATIONS):
+        raise ValueError(
+            f"iterations must be {PBKDF2_MIN_ITERATIONS}.."
+            f"{PBKDF2_MAX_ITERATIONS}")
     salt = secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return "pbkdf2_sha256${}${}${}".format(
@@ -115,21 +136,127 @@ def hash_password(password: str, iterations: int = 600_000) -> str:
     )
 
 
-def verify_password_hash(password: str, stored: str) -> bool:
+def parse_password_hash(stored: str) -> tuple[int, bytes, bytes] | None:
+    """Strictly validate a stored PBKDF2 hash; None when malformed/weak."""
+    if not isinstance(stored, str):
+        return None
+    parts = stored.split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return None
+    _, iter_s, salt_b64, dk_b64 = parts
+    if not re.fullmatch(r"[0-9]+", iter_s):
+        return None
+    iterations = int(iter_s)
+    if not (PBKDF2_MIN_ITERATIONS <= iterations <= PBKDF2_MAX_ITERATIONS):
+        return None
     try:
-        scheme, iter_s, salt_b64, dk_b64 = stored.split("$", 3)
-        if scheme != "pbkdf2_sha256":
-            return False
-        iterations = int(iter_s)
-        if not (1_000 <= iterations <= 5_000_000):
-            return False
         salt = base64.b64decode(salt_b64, validate=True)
         expected = base64.b64decode(dk_b64, validate=True)
     except (ValueError, TypeError):
+        return None
+    # Canonical base64 only (no missing-padding / alternate encodings).
+    if (base64.b64encode(salt).decode("ascii") != salt_b64
+            or base64.b64encode(expected).decode("ascii") != dk_b64):
+        return None
+    if len(salt) < PBKDF2_MIN_SALT_BYTES:
+        return None
+    if not (PBKDF2_MIN_DK_BYTES <= len(expected) <= PBKDF2_MAX_DK_BYTES):
+        return None
+    return iterations, salt, expected
+
+
+def verify_password_hash(password: str, stored: str) -> bool:
+    parsed = parse_password_hash(stored)
+    if parsed is None:
         return False
+    iterations, salt, expected = parsed
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations,
                              dklen=len(expected))
     return hmac.compare_digest(dk, expected)
+
+
+# --------------------------------------------------------------------------
+# Proxy trust / client IP resolution
+# --------------------------------------------------------------------------
+
+def parse_ip(value: str):
+    try:
+        return ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return None
+
+
+def is_loopback_host(host: str) -> bool:
+    if host in ("localhost",):
+        return True
+    ip = parse_ip(host or "")
+    return bool(ip and ip.is_loopback)
+
+
+def trusted_proxy_networks(trusted_proxies) -> list:
+    networks = []
+    for entry in trusted_proxies or ():
+        try:
+            networks.append(ipaddress.ip_network(str(entry).strip(),
+                                                 strict=False))
+        except ValueError:
+            continue  # check_owner_config refuses these at startup
+    return networks
+
+
+def ip_is_trusted_proxy(ip, trusted_proxies) -> bool:
+    """A peer may speak for other clients only if it is loopback (a
+    same-host reverse proxy / tunnel) or in the operator's explicit
+    trusted-proxy list. Trusting forwarded headers from any peer lets a
+    directly-connected attacker spoof its IP past every rate limit."""
+    if ip is None:
+        return False
+    if ip.is_loopback:
+        return True
+    return any(ip in net for net in trusted_proxy_networks(trusted_proxies)
+               if net.version == ip.version)
+
+
+def resolve_client_ip(peer: str, headers, trust_proxy: bool,
+                      trusted_proxies=()) -> str:
+    """Real client IP, honouring forwarded headers only from a trusted
+    proxy peer. X-Forwarded-For is walked right-to-left skipping trusted
+    hops, so entries a client prepends to spoof its address are ignored;
+    the first untrusted hop is the client the nearest trusted proxy saw.
+    X-Real-IP is only a fallback when no usable XFF chain is present
+    (a proxy that sets XFF correctly may pass a client X-Real-IP through).
+    """
+    peer_ip = parse_ip(peer)
+    if not trust_proxy or not ip_is_trusted_proxy(peer_ip, trusted_proxies):
+        return peer
+    forwarded = headers.get("X-Forwarded-For", "") if headers else ""
+    if forwarded:
+        entries = [e.strip() for e in forwarded.split(",") if e.strip()]
+        parsed = [parse_ip(e) for e in entries]
+        if entries and all(ip is not None for ip in parsed):
+            for ip in reversed(parsed):
+                if not ip_is_trusted_proxy(ip, trusted_proxies):
+                    return str(ip)
+            return str(parsed[0])  # every hop trusted (e.g. loopback dev)
+        return peer  # malformed chain: trust nothing in it
+    real_ip = parse_ip(headers.get("X-Real-IP", "")) if headers else None
+    if real_ip is not None:
+        return str(real_ip)
+    return peer
+
+
+def resolve_forwarded_proto(peer: str, headers, trust_proxy: bool,
+                            trusted_proxies=()) -> str:
+    """Forwarded scheme, only from a trusted proxy peer. With several
+    values the rightmost is the one the nearest proxy appended."""
+    if not trust_proxy or not ip_is_trusted_proxy(parse_ip(peer),
+                                                  trusted_proxies):
+        return ""
+    values = [v.strip().lower() for v in
+              (headers.get("X-Forwarded-Proto", "") if headers else "").split(",")
+              if v.strip()]
+    proto = values[-1] if values else ""
+    return proto if proto in ("http", "https") else ""
 
 
 # --------------------------------------------------------------------------
@@ -147,7 +274,12 @@ class Config:
     owner_password_plain: str = ""        # local dev only; warns loudly
     public_url: str = ""                  # e.g. https://relay.example.com
     trust_proxy: bool = False             # honour X-Forwarded-Proto/For
+    # Extra proxy peers (IPs/CIDRs) allowed to supply forwarded headers,
+    # beyond loopback. E.g. the reverse-proxy container's subnet.
+    trusted_proxies: tuple = ()
     cookie_secure: bool = True            # Secure attribute on cookies
+    max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS
+    header_timeout: float = HEADER_TIMEOUT
     command_timeout: float = 30.0         # MCP wait for PC answer
     poll_max_timeout: float = 25.0        # long-poll ceiling
     # Rate limits: (max_events, window_seconds). Tests may raise these.
@@ -177,28 +309,95 @@ class Config:
             owner_password_plain=env.get("MUSADESK_RELAY_OWNER_PASSWORD", ""),
             public_url=env.get("MUSADESK_RELAY_PUBLIC_URL", "").rstrip("/"),
             trust_proxy=env.get("MUSADESK_RELAY_TRUST_PROXY", "") == "1",
+            trusted_proxies=tuple(
+                e.strip() for e in
+                env.get("MUSADESK_RELAY_TRUSTED_PROXIES", "").split(",")
+                if e.strip()),
             cookie_secure=env.get("MUSADESK_RELAY_INSECURE_COOKIES", "") != "1",
             command_timeout=float(env.get("MUSADESK_RELAY_COMMAND_TIMEOUT", "30")),
         )
         return cfg
 
     def check_owner_config(self) -> None:
-        if self.owner_password_hash:
-            if not self.owner_password_hash.startswith("pbkdf2_sha256$"):
+        # Trusted-proxy entries must parse; a typo must not silently
+        # widen (or quietly drop) who may spoof forwarded headers.
+        for entry in self.trusted_proxies:
+            try:
+                ipaddress.ip_network(str(entry).strip(), strict=False)
+            except ValueError:
                 raise SystemExit(
-                    "MUSADESK_RELAY_OWNER_PASSWORD_HASH must be in "
-                    "pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64> format; "
-                    "generate one with: python3 relay.py hash-password")
+                    "MUSADESK_RELAY_TRUSTED_PROXIES entry "
+                    f"{entry!r} is not an IP address or CIDR range.")
+        if self.max_concurrent_requests < 1:
+            raise SystemExit("max_concurrent_requests must be at least 1.")
+        loopback_host = is_loopback_host(self.host)
+        parsed_public = (urllib.parse.urlparse(self.public_url)
+                         if self.public_url else None)
+        public_loopback = bool(parsed_public) and is_loopback_host(
+            parsed_public.hostname or "")
+        if self.public_url:
+            if (any(c.isspace() or ord(c) < 0x20 or c == "\\"
+                    for c in self.public_url)
+                    or not parsed_public.hostname):
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL is malformed.")
+            try:
+                _ = parsed_public.port
+            except ValueError:
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL has an invalid port.")
+            if parsed_public.scheme != "https" and not (
+                    parsed_public.scheme == "http" and public_loopback):
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL must be https:// (http only for "
+                    "a loopback development relay); tokens, pairing codes and "
+                    "screenshots must never travel in plain text.")
+            if (parsed_public.username or parsed_public.password
+                    or parsed_public.query or parsed_public.fragment):
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL must not contain credentials, "
+                    "a query, or a fragment.")
+        # Without a configured public URL the OAuth issuer / discovery /
+        # WWW-Authenticate URLs would be derived from the request Host
+        # (and forwarded proto) -- attacker-poisonable. That derivation
+        # is only acceptable for a loopback-only dev relay with no
+        # proxy in front; anything reachable beyond loopback, directly
+        # or via a trusted proxy, must pin its public URL, and that URL
+        # must itself be non-loopback.
+        if not loopback_host or self.trust_proxy:
+            if not self.public_url:
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL is required when binding a "
+                    "non-loopback host or trusting a proxy; without it the "
+                    "OAuth issuer would be derived from the attacker-"
+                    "controlled Host header. Set it to the public https:// "
+                    "base URL of this relay.")
+            if public_loopback:
+                raise SystemExit(
+                    "MUSADESK_RELAY_PUBLIC_URL must be a non-loopback "
+                    "public URL when binding a non-loopback host or "
+                    "trusting a proxy.")
+        if self.owner_password_hash:
+            if parse_password_hash(self.owner_password_hash) is None:
+                raise SystemExit(
+                    "MUSADESK_RELAY_OWNER_PASSWORD_HASH is malformed or "
+                    "too weak; it must be pbkdf2_sha256$<iterations>$"
+                    "<salt_b64>$<hash_b64> with at least "
+                    f"{PBKDF2_MIN_ITERATIONS} iterations, a "
+                    f"{PBKDF2_MIN_SALT_BYTES}+ byte salt and a "
+                    f"{PBKDF2_MIN_DK_BYTES}+ byte derived key. Generate "
+                    "one with: python3 relay.py hash-password")
         elif self.owner_password_plain:
-            loopback_host = self.host in ("localhost", "127.0.0.1", "::1")
-            public_loopback = bool(self.public_url) and urllib.parse.urlparse(
-                self.public_url).hostname in ("localhost", "127.0.0.1", "::1")
             if not loopback_host or (self.public_url and not public_loopback):
                 raise SystemExit(
                     "MUSADESK_RELAY_OWNER_PASSWORD (plain text) is refused "
                     "when binding a non-loopback host or serving a public "
                     "URL; use MUSADESK_RELAY_OWNER_PASSWORD_HASH "
                     "(python3 relay.py hash-password).")
+            if len(self.owner_password_plain) < 12:
+                raise SystemExit(
+                    "MUSADESK_RELAY_OWNER_PASSWORD is too short (minimum 12 "
+                    "characters, even for local development).")
             print("WARNING: MUSADESK_RELAY_OWNER_PASSWORD is set in plain text. "
                   "This is for local development only; use "
                   "MUSADESK_RELAY_OWNER_PASSWORD_HASH in any real deployment.",
@@ -208,23 +407,16 @@ class Config:
                 "Set MUSADESK_RELAY_OWNER_PASSWORD_HASH (preferred; generate "
                 "with: python3 relay.py hash-password) or, for local dev "
                 "only, MUSADESK_RELAY_OWNER_PASSWORD.")
-        if self.public_url:
-            parsed = urllib.parse.urlparse(self.public_url)
-            loopback = parsed.hostname in ("localhost", "127.0.0.1", "::1")
-            if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
-                raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL must be https:// (http only for "
-                    "a loopback development relay); tokens, pairing codes and "
-                    "screenshots must never travel in plain text.")
-            if parsed.username or parsed.password or parsed.query or parsed.fragment:
-                raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL must not contain credentials, "
-                    "a query, or a fragment.")
-        if self.owner_password_plain and len(self.owner_password_plain) < 12:
-            raise SystemExit(
-                "MUSADESK_RELAY_OWNER_PASSWORD is too short (minimum 12 "
-                "characters, even for local development).")
         if not self.cookie_secure:
+            # Dropping Secure outside loopback dev would let the owner
+            # session cookie travel (and be planted) over plain HTTP.
+            if (not loopback_host or self.trust_proxy
+                    or (self.public_url and not public_loopback)):
+                raise SystemExit(
+                    "MUSADESK_RELAY_INSECURE_COOKIES=1 is refused when "
+                    "binding a non-loopback host, trusting a proxy, or "
+                    "serving a public URL; session cookies must keep the "
+                    "Secure attribute there.")
             print("WARNING: MUSADESK_RELAY_INSECURE_COOKIES=1 -- session "
                   "cookies will not have the Secure attribute. Local dev only.",
                   file=sys.stderr)
@@ -448,6 +640,35 @@ class CommandQueue:
             self.cond.notify_all()
             return 200, "ok"
 
+    def cancel(self, cmd: Command, message: str) -> None:
+        """Fail a command without delivering it (e.g. device revoked)."""
+        with self.cond:
+            if not cmd.answered and self.pending.get(cmd.command_id) is cmd:
+                cmd.result = None
+                cmd.error = {"code": -32002, "message": message}
+                cmd.answered = True
+                cmd.event.set()
+                self.cond.notify_all()
+
+    def cancel_device(self, device_id: str, message: str) -> int:
+        """Fail every unanswered command for a device; returns count.
+
+        Revoking a PC must stop commands already queued for it -- and a
+        long-poll already waiting must not receive one afterwards
+        (answered commands are never delivered by poll())."""
+        cancelled = 0
+        with self.cond:
+            for cmd in list(self.pending.values()):
+                if cmd.device_id == device_id and not cmd.answered:
+                    cmd.result = None
+                    cmd.error = {"code": -32002, "message": message}
+                    cmd.answered = True
+                    cmd.event.set()
+                    cancelled += 1
+            if cancelled:
+                self.cond.notify_all()
+        return cancelled
+
     def undeliver(self, cmd: Command) -> None:
         """Make a command pollable again (its delivery write failed)."""
         with self.cond:
@@ -624,16 +845,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        # Bound every socket read/write: a trickling body or idle
-        # keep-alive connection must not hold a thread forever. Sized
-        # above the longest legitimate server-side wait (MCP command /
-        # long-poll) so those are never cut by the socket timeout.
+        # The request line + headers get a short deadline (slow-loris
+        # must not hold a handler thread); route() widens it once the
+        # headers are in, for bodies / long-poll / MCP waits.
+        self._set_socket_timeout(self.cfg.header_timeout)
+
+    def _set_socket_timeout(self, timeout: float) -> None:
         try:
-            self.connection.settimeout(
-                max(75.0, self.cfg.command_timeout + 30,
-                    self.cfg.poll_max_timeout + 30))
+            self.connection.settimeout(timeout)
         except OSError:
             pass
+
+    def handle_one_request(self):
+        # Also covers keep-alive: each subsequent request line + headers
+        # on the same connection gets the short deadline again.
+        self._set_socket_timeout(self.cfg.header_timeout)
+        super().handle_one_request()
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        header_bytes = sum(len(k) + len(v) + 4
+                           for k, v in self.headers.items())
+        if len(self.headers) > MAX_HEADERS or header_bytes > MAX_HEADER_BYTES:
+            self.send_error(431, "Request Header Fields Too Large")
+            return False
+        return True
 
     # -- plumbing --------------------------------------------------------
     @property
@@ -648,21 +885,43 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def client_ip(self) -> str:
-        if self.cfg.trust_proxy:
-            forwarded = self.headers.get("X-Forwarded-For", "")
-            if forwarded:
-                return forwarded.split(",")[0].strip()
-        return self.client_address[0]
+        return resolve_client_ip(self.client_address[0], self.headers,
+                                 self.cfg.trust_proxy,
+                                 self.cfg.trusted_proxies)
 
     def base_url(self) -> str:
         if self.cfg.public_url:
-            return self.cfg.public_url
-        scheme = "http"
-        if self.cfg.trust_proxy:
-            proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
-            if proto in ("http", "https"):
-                scheme = proto
-        host = self.headers.get("Host", f"{self.cfg.host}:{self.cfg.port}")
+            return self.cfg.public_url.rstrip("/")
+        # Dev-only derivation (check_owner_config requires a pinned
+        # public URL for any non-loopback / proxied deployment): never
+        # reflect an arbitrary Host header into issuer/discovery URLs.
+        # Only a loopback Host is honoured; anything else falls back to
+        # the loopback bind address, and the scheme only comes from a
+        # trusted proxy peer.
+        scheme = resolve_forwarded_proto(
+            self.client_address[0], self.headers, self.cfg.trust_proxy,
+            self.cfg.trusted_proxies) or "http"
+        host = (self.headers.get("Host") or "").strip()
+        hostname = host
+        port = None
+        if host.startswith("["):
+            end = host.find("]")
+            hostname = host[1:end] if end > 0 else ""
+            rest = host[end + 1:] if end > 0 else "?"
+            if rest.startswith(":") and rest[1:].isdigit():
+                port = int(rest[1:])
+            elif rest:
+                hostname = ""
+        elif ":" in host:
+            hostname, _, port_s = host.rpartition(":")
+            port = int(port_s) if port_s.isdigit() else None
+            if port is None:
+                hostname = ""
+        if (not is_loopback_host(hostname)
+                or (port is not None and not (1 <= port <= 65535))):
+            bind = self.cfg.host if is_loopback_host(self.cfg.host) else "127.0.0.1"
+            authority = f"[{bind}]" if ":" in bind else bind
+            return f"{scheme}://{authority}:{self.cfg.port}"
         return f"{scheme}://{host}"
 
     def send_bytes(self, status: int, body: bytes, content_type: str,
@@ -697,6 +956,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_body(self, cap: int) -> bytes | None:
         """Read exactly Content-Length bytes; None (after 4xx) on violation."""
+        self._set_socket_timeout(BODY_TIMEOUT)
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             self.send_json(400, {"error": "chunked bodies not supported"},
@@ -764,10 +1024,23 @@ class Handler(BaseHTTPRequestHandler):
         self.relay.audit.log(event, **fields)
 
     # -- cookies / sessions / CSRF ---------------------------------------
+    def session_cookie_name(self) -> str:
+        # __Host- pins the cookie to this exact host over HTTPS
+        # (Secure + Path=/ + no Domain, all of which we set), so a
+        # sibling subdomain cannot plant/overwrite the owner session.
+        # It is only usable with Secure, hence the plain name in
+        # loopback insecure-cookie dev mode.
+        return ("__Host-musadesk_session" if self.cfg.cookie_secure
+                else "musadesk_session")
+
+    def login_csrf_cookie_name(self) -> str:
+        return ("__Host-musadesk_login_csrf" if self.cfg.cookie_secure
+                else "musadesk_login_csrf")
+
     def cookie_header(self, name: str, value: str, max_age: int) -> str:
         parts = [f"{name}={value}", "Path=/", "HttpOnly", "SameSite=Lax",
                  f"Max-Age={max_age}"]
-        if self.cfg.cookie_secure:
+        if self.cfg.cookie_secure or name.startswith("__Host-"):
             parts.append("Secure")
         return "; ".join(parts)
 
@@ -779,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
         return ""
 
     def current_session(self) -> tuple[str, dict] | tuple[None, None]:
-        token = self.get_cookie("musadesk_session")
+        token = self.get_cookie(self.session_cookie_name())
         if not token:
             return None, None
         with self.relay.state.lock:
@@ -830,6 +1103,11 @@ class Handler(BaseHTTPRequestHandler):
         self.route("PUT")
 
     def route(self, method: str) -> None:
+        # Headers are in: widen past the header deadline so long-poll /
+        # MCP command waits and slow response writes are not cut.
+        self._set_socket_timeout(
+            max(75.0, self.cfg.command_timeout + 30,
+                self.cfg.poll_max_timeout + 30))
         try:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
@@ -1016,7 +1294,7 @@ class Handler(BaseHTTPRequestHandler):
                 "autocomplete=\"current-password\" required></label>"
                 "<button type=\"submit\">Log in</button></form>")
         self.send_html(200, self.page("Owner login", body),
-                       {"Set-Cookie": self.cookie_header("musadesk_login_csrf", csrf, 600)})
+                       {"Set-Cookie": self.cookie_header(self.login_csrf_cookie_name(), csrf, 600)})
 
     def login_post(self):
         if self.rate_limited("login_ip", self.client_ip()):
@@ -1024,7 +1302,7 @@ class Handler(BaseHTTPRequestHandler):
         form = self.read_form()
         if form is None:
             return
-        cookie_csrf = self.get_cookie("musadesk_login_csrf")
+        cookie_csrf = self.get_cookie(self.login_csrf_cookie_name())
         if not cookie_csrf or not hmac.compare_digest(
                 form.get("csrf_token", ""), cookie_csrf):
             self.send_html(400, self.page("Bad request", "<p class=\"err\">CSRF check failed.</p>"))
@@ -1040,14 +1318,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         session_token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
+        # Rotate: any session presented with the login (e.g. the stale
+        # one being stepped up, or a fixated one) dies here.
+        presented = self.get_cookie(self.session_cookie_name())
         with self.relay.state.lock:
-            self.relay.state.data["sessions"][sha256_hex(session_token)] = {
-                "exp": now() + SESSION_TTL, "csrf": csrf, "auth_time": now()}
+            sessions = self.relay.state.data["sessions"]
+            if presented:
+                sessions.pop(sha256_hex(presented), None)
+            sessions = {k: v for k, v in sessions.items()
+                        if v.get("exp", 0) > now()}
+            self.relay.state.data["sessions"] = sessions
+            # Bound live sessions: evict oldest first so repeated
+            # logins cannot grow state (or keep stolen sessions alive
+            # in an ever-longer list) without limit.
+            while len(sessions) >= MAX_SESSIONS:
+                oldest = min(
+                    sessions,
+                    key=lambda k: sessions[k].get(
+                        "created", sessions[k].get("auth_time", 0)))
+                del sessions[oldest]
+            sessions[sha256_hex(session_token)] = {
+                "exp": now() + SESSION_TTL, "csrf": csrf,
+                "auth_time": now(), "created": now()}
             self.relay.state.save_locked()
         self.audit("login_ok")
         self.redirect(self.safe_next(form.get("next", "/pair")),
                       {"Set-Cookie": self.cookie_header(
-                          "musadesk_session", session_token, SESSION_TTL)})
+                          self.session_cookie_name(), session_token,
+                          SESSION_TTL)})
 
     def logout_post(self):
         token, session = self.current_session()
@@ -1060,7 +1358,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.relay.state.save_locked()
             self.audit("logout")
         self.redirect("/login", {"Set-Cookie": self.cookie_header(
-            "musadesk_session", "", 0)})
+            self.session_cookie_name(), "", 0)})
 
     # -- OAuth authorize + consent -------------------------------------------
     def validate_authorize_params(self, params: dict):
@@ -1318,24 +1616,39 @@ class Handler(BaseHTTPRequestHandler):
         form = self.read_form()
         if form is None:
             return
-        # RFC 7009: always 200, even for unknown tokens. If client auth is
-        # supplied and valid, only that client's tokens can be revoked.
+        # RFC 7009: always 200, even for unknown tokens -- but only an
+        # authenticated client may revoke, and only its own tokens.
+        # (Previously a missing/failed client auth still revoked, so
+        # anyone holding a token string -- or guessing the endpoint
+        # with a confidential client's token -- could kill it without
+        # proving they are that client; for public clients the
+        # client_id itself must match the token's owner.)
         client_id, _client = self.authenticate_client(form)
         presented = form.get("token", "")
         if presented:
             digest = sha256_hex(presented)
+            revoked = False
             with self.relay.state.lock:
                 d = self.relay.state.data
                 access = d["access_tokens"].get(digest)
                 refresh = d["refresh_tokens"].get(digest)
-                if access and (client_id is None or access["client_id"] == client_id):
+                if client_id is not None and access \
+                        and access["client_id"] == client_id:
                     del d["access_tokens"][digest]
-                    self.relay.state.save_locked()
-                    self.audit("token_revoked", kind="access")
-                elif refresh and (client_id is None or refresh["client_id"] == client_id):
+                    revoked = True
+                    kind = "access"
+                elif client_id is not None and refresh \
+                        and refresh["client_id"] == client_id:
                     self.relay.revoke_family_locked(refresh["family"])
+                    revoked = True
+                    kind = "refresh_family"
+                if revoked:
                     self.relay.state.save_locked()
-                    self.audit("token_revoked", kind="refresh_family")
+            if revoked:
+                self.audit("token_revoked", kind=kind)
+            elif access or refresh:
+                self.audit("token_revoke_rejected",
+                           client_hash=short_hash(client_id or "?"))
         self.send_json(200, {})
 
     # -- PC pairing (owner side) ---------------------------------------------
@@ -1423,6 +1736,17 @@ class Handler(BaseHTTPRequestHandler):
                                           "<p class=\"err\">CSRF check failed.</p>"))
             return
         action = form.get("action", "")
+        # Strict allowlist: anything else is rejected outright. The
+        # fall-through below used to treat every non-"deny" action as
+        # an approval, and the step-up check only named the known
+        # actions -- so action=<anything-else> with a valid code
+        # approved pairing from a stale session, bypassing step-up.
+        if action not in ("approve", "deny",
+                          "revoke_device", "revoke_client"):
+            self.audit("pair_unknown_action", action=action[:40])
+            self.send_html(400, self.page(
+                "Bad request", "<p class=\"err\">Unknown action.</p>"))
+            return
         if action in ("approve", "revoke_device", "revoke_client") \
                 and not self.step_up_fresh(session):
             self.audit("pair_step_up_required", action=action)
@@ -1454,6 +1778,11 @@ class Handler(BaseHTTPRequestHandler):
                 removed = self.relay.state.data["devices"].pop(device_id, None)
                 if removed:
                     self.relay.state.save_locked()
+            if removed:
+                # Queued commands for a revoked PC fail now instead of
+                # being delivered to a poll that started before revoke.
+                self.relay.queue.cancel_device(
+                    device_id, "Paired PC was revoked by the owner.")
             self.audit("device_revoked", device_hash=short_hash(device_id))
             self.pair_get(notice="Device revoked." if removed else "Unknown device.")
             return
@@ -1482,6 +1811,7 @@ class Handler(BaseHTTPRequestHandler):
                            device_hash=short_hash(matched["device_id"]))
                 self.pair_get(notice="Pairing denied.")
                 return
+            assert action == "approve"  # allowlist above; deny returned
             devices = self.relay.state.data["devices"]
             if matched["device_id"] not in devices and len(devices) >= MAX_DEVICES:
                 self.pair_get(error=f"At most {MAX_DEVICES} PCs can be paired; "
@@ -1587,12 +1917,15 @@ class Handler(BaseHTTPRequestHandler):
         device_id, secret = self.pc_credentials()
         if self.rate_limited("pc_ip", self.client_ip()):
             return
-        if device_id and self.rate_limited("pc_device", device_id):
-            return
+        # Authenticate before the per-device limit: keying that bucket
+        # on the unauthenticated X-Device-Id header let anyone exhaust
+        # a victim PC's quota (and mint limiter keys) without its secret.
         if not self.relay.authenticate_device(device_id, secret):
             self.audit("pc_poll_auth_failed",
                        device_hash=short_hash(device_id or "?"))
             self.send_json(401, {"error": "device not paired or bad secret"})
+            return
+        if self.rate_limited("pc_device", device_id):
             return
         try:
             timeout = float(query.get("timeout", self.cfg.poll_max_timeout))
@@ -1619,6 +1952,16 @@ class Handler(BaseHTTPRequestHandler):
         if cmd is None:
             self.send_bytes(204, b"", "application/json")
             return
+        # Re-authenticate at delivery time: the device may have been
+        # revoked while this poll was waiting, and a revoked PC must
+        # not receive the command (its arguments included).
+        if not self.relay.authenticate_device(device_id, secret):
+            self.relay.queue.cancel(
+                cmd, "Paired PC was revoked by the owner.")
+            self.audit("pc_poll_revoked_delivery_blocked",
+                       device_hash=short_hash(device_id))
+            self.send_json(401, {"error": "device not paired or bad secret"})
+            return
         try:
             self.send_json(200, {"command": {
                 "command_id": cmd.command_id, "nonce": cmd.nonce,
@@ -1634,12 +1977,13 @@ class Handler(BaseHTTPRequestHandler):
         device_id, secret = self.pc_credentials()
         if self.rate_limited("pc_ip", self.client_ip()):
             return
-        if device_id and self.rate_limited("pc_device", device_id):
-            return
+        # Authenticate before the per-device limit (see pc_poll).
         if not self.relay.authenticate_device(device_id, secret):
             self.audit("pc_respond_auth_failed",
                        device_hash=short_hash(device_id or "?"))
             self.send_json(401, {"error": "device not paired or bad secret"})
+            return
+        if self.rate_limited("pc_device", device_id):
             return
         body = self.read_json(cap=MAX_BODY_PC_RESPOND)
         if body is None:
@@ -1819,10 +2163,43 @@ class RelayHTTPServer(ThreadingHTTPServer):
     # bursts (long-poll + MCP + token refresh) under trivial load.
     request_queue_size = 128
 
+    def __init__(self, server_address, handler_class,
+                 max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS):
+        # Hard cap on handler threads: ThreadingHTTPServer otherwise
+        # spawns a thread per connection without bound, so a flood of
+        # slow/idle connections exhausts threads/memory. Excess
+        # connections get an immediate 503 instead of a thread.
+        self._request_slots = threading.BoundedSemaphore(
+            max(1, max_concurrent_requests))
+        super().__init__(server_address, handler_class)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
 
 def make_server(config: Config) -> ThreadingHTTPServer:
     relay = Relay(config)
-    server = RelayHTTPServer((config.host, config.port), Handler)
+    server = RelayHTTPServer((config.host, config.port), Handler,
+                             config.max_concurrent_requests)
     server.relay = relay  # type: ignore[attr-defined]
     # Clients that vanish mid-request are routine, not server errors.
     server.handle_error = lambda request, address: None  # type: ignore[method-assign]
@@ -1856,8 +2233,8 @@ def main(argv: list[str]) -> int:
     print(f"MusaDesk relay listening on {config.host}:{config.port} "
           f"(state: {config.state_file}, audit: {config.audit_file})")
     if not config.public_url:
-        print("Note: MUSADESK_RELAY_PUBLIC_URL is not set; issuer/discovery "
-              "URLs are derived from the Host header. Set it in production.")
+        print("Note: MUSADESK_RELAY_PUBLIC_URL is not set (loopback dev "
+              "only); issuer/discovery URLs use the loopback address.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

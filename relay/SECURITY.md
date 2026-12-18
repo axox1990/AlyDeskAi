@@ -146,6 +146,78 @@ HUD, remote `session_stop` included (regression-tested); envelope
 fencing (fresh observation on the same connection) applies to relayed
 actions exactly as locally.
 
+## Second review (2026-12-18, external line-by-line + verification)
+
+An external reviewer (Gemini, via the owner) re-read `relay.py`,
+`src/relay.rs`, `src/control/gate.rs` and
+`src/control/owner/dialogue.rs` line by line. Every finding was
+verified against the code before fixing; essentially all were real
+(two sub-cases were already covered). Fixed, each with regression
+tests:
+
+**High**
+
+1. **Pair-action step-up bypass**: an unknown `action` value on the
+   owner pair form was treated as approval, so a stale session (no
+   recent password login) could approve pairing. Now a strict
+   allowlist (`approve`/`deny`/`revoke_device`/`revoke_client`);
+   anything else is a 400 + audit event.
+2. **`X-Forwarded-For` spoofing**: forwarded headers were honoured
+   from any peer when `TRUST_PROXY=1`, letting a directly-connected
+   attacker spoof its IP past every rate limit. Now only loopback or
+   `MUSADESK_RELAY_TRUSTED_PROXIES` peers may supply them, the chain
+   is walked right-to-left skipping trusted hops, and a malformed
+   chain trusts nothing.
+3. **`max_size: null` clamp bypass** (`src/relay.rs`): a missing,
+   null or malformed observe size skipped the 1280×800 clamp. It is
+   now forced to the cap.
+4. **Terminal foreground not fail-closed** (`gate.rs`): Shift,
+   punctuation, Ctrl+J/M, arrow-up and right/middle clicks could
+   still reach a focused terminal. All keys/clicks into a sensitive
+   foreground are now blocked; escape hatches to non-sensitive apps
+   remain.
+5. **Blocked-launch bypasses**: quoted/dotted/extension/argument and
+   chained forms (`"node.exe" -e …`, `node.exe.`, `curl https://…`,
+   `excel; node -e …`) evaded the launch blocklist. All now blocked.
+6. **Sensitive windows in the gate**: banks and password managers
+   (including Arabic بنك/مصرف) are hard-blocked for launch, focus,
+   click and `open_url`, and for all input into a sensitive
+   foreground; never rememberable. Caveat: the gate uses the default
+   lists, not user-configured scope additions.
+7. **HUD summary injection**: confirmation summaries always show
+   intent + target (+ expected effect), and BiDi/zero-width/control
+   characters are stripped, so a crafted label cannot disguise what
+   is being approved.
+
+**Medium**
+
+- Relay: `pc_device` rate limit moved after authentication; revoking
+  a device cancels its queued commands and delivery re-authenticates;
+  `Host`/`X-Forwarded-Proto` poisoning closed by requiring
+  `MUSADESK_RELAY_PUBLIC_URL` (non-loopback) off loopback/behind a
+  proxy; PBKDF2 hashes validated with minimums (600k iterations,
+  16+ byte salt, 32–64 byte key) and weak hashes refused at startup;
+  owner sessions rotate on login, capped at 20, `__Host-` cookies,
+  insecure cookies refused in real deployments; `/revoke` requires
+  authentication as the token's own client; 128-thread cap, 10 s
+  header deadline, header caps.
+- PC client: replay-cache cross-process file lock (fail-closed);
+  Windows `relay.json` owner-only protected DACL before the secret
+  is written; TLS `https_only` + minimum TLS 1.2; device-secret
+  minimum 32; device-id contract matched to the server; MCP response
+  id must match the command id.
+- Dialogue: stale-generation guard in `bind_turn`; voice-initiated
+  instant `open_url` now goes through review (only owner-typed may
+  skip); unwrap guards; `pending_feedback` capped at 64;
+  `speech_event` state guard.
+
+**Breaking changes for existing deployments** (none is live yet):
+public URL required off loopback; `__Host-` cookies force one owner
+re-login; `/revoke` needs client authentication; weak PBKDF2 hashes
+refused (regenerate with `hash-password`); a non-loopback proxy must
+be listed in `MUSADESK_RELAY_TRUSTED_PROXIES` (the shipped compose
+file pins its Caddy subnet for this).
+
 ## Remaining risks (medium/low, not fixed)
 
 - **The relay is trusted with plaintext in flight.** TLS ends at the
@@ -169,8 +241,9 @@ actions exactly as locally.
   the most recently polling one; a token is not bound to a specific PC.
   Single-owner assumption; pair only PCs you mean to expose.
 - **Revoking a PC does not revoke OAuth clients** (and vice versa) —
-  revoke both at `/pair` when decommissioning. In-flight delivered
-  commands still execute if already confirmed.
+  revoke both at `/pair` when decommissioning. Revoking a PC now
+  cancels its queued commands and re-checks pairing at delivery time,
+  but a command already delivered *and confirmed* still executes.
 - **Timing/oracle residue**: pairing-status and pair/start distinguish
   known vs unknown device ids (UUIDs are unguessable; existence leaks
   only to someone who already has the id). Login runs the password
@@ -182,14 +255,19 @@ actions exactly as locally.
   fine at personal scale, a wear/latency ceiling beyond it. Backups of
   it contain only hashes, but restoring an old backup resurrects
   revoked tokens/devices from that point in time.
-- **Windows ACLs**: `relay.json`/`relay-replay.json` get 0600 on Unix;
-  on Windows they rely on the user-profile ACL (no DPAPI yet — same
-  known limitation as provider keys, SECURITY-AUDIT.md M1).
-- **Proxy trust**: `MUSADESK_RELAY_TRUST_PROXY=1` honours
-  `X-Forwarded-For/Proto`; only enable behind a proxy that strips
-  client-supplied values, or rate limits/audit IPs are spoofable.
-  Without `MUSADESK_RELAY_PUBLIC_URL`, discovery URLs derive from the
-  `Host` header — set it in production.
+- **Windows ACLs**: `relay.json` gets an owner-only protected DACL
+  before the secret is written (tightened again on load); the replay
+  cache relies on the user-profile ACL. No DPAPI yet — same known
+  limitation as provider keys, SECURITY-AUDIT.md M1. The Windows ACL
+  path is compile-checked for the Windows target but has not yet run
+  on a real Windows machine.
+- **Proxy trust**: forwarded headers are honoured only from a loopback
+  peer or an IP/CIDR in `MUSADESK_RELAY_TRUSTED_PROXIES`, and the
+  `X-Forwarded-For` chain is walked right-to-left skipping trusted
+  hops — but listing an over-broad range (e.g. a whole LAN) re-opens
+  IP spoofing for anything inside it. List exactly your proxy.
+  `MUSADESK_RELAY_PUBLIC_URL` is now required off loopback, so discovery
+  URLs are never `Host`-derived in a real deployment.
 - **HTTP parsing** is Python stdlib behind your proxy; chunked request
   bodies are refused, but request-smuggling defence ultimately depends
   on the proxy normalizing requests.

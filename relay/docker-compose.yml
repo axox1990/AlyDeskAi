@@ -15,6 +15,12 @@ services:
       MUSADESK_RELAY_OWNER_PASSWORD_HASH: "${MUSADESK_RELAY_OWNER_PASSWORD_HASH:?set via python3 relay.py hash-password}"
       MUSADESK_RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?set RELAY_DOMAIN}"
       MUSADESK_RELAY_TRUST_PROXY: "1"
+      # Forwarded headers are honoured only from loopback or this list.
+      # Caddy reaches the relay from the compose network below, so trust
+      # exactly that pinned subnet (only relay + Caddy live there); a
+      # directly-connected client can no longer spoof X-Forwarded-For
+      # past the rate limits. Keep in sync with the network subnet.
+      MUSADESK_RELAY_TRUSTED_PROXIES: "172.30.99.0/24"
     volumes:
       - musadesk-relay-data:/data
     expose:
@@ -39,3 +45,12 @@ volumes:
   musadesk-relay-data:
   caddy-data:
   caddy-config:
+
+# Pinned subnet so MUSADESK_RELAY_TRUSTED_PROXIES above can name exactly
+# the network Caddy connects from. If 172.30.99.0/24 collides with your
+# LAN/VPN, change both places together.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.99.0/24

@@ -41,7 +41,9 @@ relay never fabricates envelopes or tool results.
   `/.well-known/oauth-protected-resource` (+ `/mcp` variant), owner
   login + consent page, access tokens valid **1 hour**, **rotating
   refresh tokens** (reuse of an old one revokes the whole token family),
-  `POST /revoke` (RFC 7009).
+  `POST /revoke` (RFC 7009; the caller must authenticate as the
+  client that owns the token — unauthenticated or cross-client
+  revocation is refused).
 - **Pairing**: PC calls `POST /pc/pair/start` with a `device_id` +
   high-entropy `device_secret` and shows the returned short code
   (`XXXX-XXXX`, 10 min). The owner logs in and approves it at `/pair`.
@@ -62,7 +64,8 @@ relay never fabricates envelopes or tool results.
   secret comparisons; per-IP / per-token / per-device rate limits; body
   size caps; security headers (CSP, nosniff, frame denial, no-store,
   HSTS over HTTPS); CSRF tokens on every owner form; session cookie
-  `HttpOnly; Secure; SameSite=Lax`; approving pairing/consent requires
+  `__Host-`-prefixed `HttpOnly; Secure; SameSite=Lax` (upgrading
+  invalidates existing owner sessions — log in again once); approving pairing/consent requires
   a password login within the last 15 minutes; refresh-token families
   expire absolutely after 90 days; registered clients can be revoked
   (with all their tokens) at `/pair`; JSONL audit log containing only
@@ -73,15 +76,16 @@ relay never fabricates envelopes or tool results.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `MUSADESK_RELAY_OWNER_PASSWORD_HASH` | yes* | Owner password as `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. Generate with `python3 relay.py hash-password`. |
+| `MUSADESK_RELAY_OWNER_PASSWORD_HASH` | yes* | Owner password as `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. Generate with `python3 relay.py hash-password`. Startup **refuses** weak hashes: at least 600,000 iterations, a 16+ byte salt and a 32–64 byte derived key — regenerate older hashes. |
 | `MUSADESK_RELAY_OWNER_PASSWORD` | dev only | Plain-text owner password for local development only. Refused at startup when binding a non-loopback host or serving a non-loopback public URL; use the hash form for any real deployment. |
 | `MUSADESK_RELAY_OWNER_USERNAME` | no | Login username (default `owner`). Single owner only. |
-| `MUSADESK_RELAY_PUBLIC_URL` | recommended | Public base URL, e.g. `https://relay.example.com`. Used as OAuth issuer and in discovery documents. If unset, derived from the `Host` header. |
+| `MUSADESK_RELAY_PUBLIC_URL` | **required** off loopback | Public base URL, e.g. `https://relay.example.com`. Used as OAuth issuer and in discovery documents. **Required** (and must be a non-loopback `https://` URL) whenever the relay binds a non-loopback host or trusts a proxy — otherwise the issuer would be derived from the attacker-controlled `Host` header, so startup refuses. Only a loopback-only dev relay may omit it. |
 | `MUSADESK_RELAY_HOST` / `MUSADESK_RELAY_PORT` (or `PORT`) | no | Bind address (default `127.0.0.1:8080`, loopback only; set `MUSADESK_RELAY_HOST=0.0.0.0` explicitly to listen on all interfaces, e.g. inside a container behind a reverse proxy). |
 | `MUSADESK_RELAY_STATE_FILE` | no | State JSON path (default `./relay-state.json`). Put it on a persistent volume. |
 | `MUSADESK_RELAY_AUDIT_FILE` | no | Audit JSONL path (default `./relay-audit.jsonl`). |
-| `MUSADESK_RELAY_TRUST_PROXY` | no | `1` to honour `X-Forwarded-Proto`/`X-Forwarded-For`. Only behind a proxy you control that strips client-supplied values. |
-| `MUSADESK_RELAY_INSECURE_COOKIES` | dev only | `1` drops the cookie `Secure` attribute for plain-HTTP local testing. |
+| `MUSADESK_RELAY_TRUST_PROXY` | no | `1` to honour `X-Forwarded-Proto`/`X-Forwarded-For` — but only when the connecting peer is loopback or listed in `MUSADESK_RELAY_TRUSTED_PROXIES` (below). A directly-connected client cannot spoof its IP past the rate limits. |
+| `MUSADESK_RELAY_TRUSTED_PROXIES` | behind a non-loopback proxy | Comma-separated IPs/CIDRs allowed to supply forwarded headers, e.g. your reverse-proxy container subnet (`172.30.99.0/24` in the shipped compose file). The `X-Forwarded-For` chain is walked right-to-left skipping trusted hops, so client-prepended entries are ignored. Invalid entries refuse startup. |
+| `MUSADESK_RELAY_INSECURE_COOKIES` | dev only | `1` drops the cookie `Secure` attribute for plain-HTTP local testing. Refused at startup off loopback / behind a proxy / with a public URL. |
 | `MUSADESK_RELAY_COMMAND_TIMEOUT` | no | Seconds to wait for the PC to answer a tool call (default 30). |
 
 \* Exactly one of the two password variables must be set.
@@ -111,6 +115,10 @@ docker run -d --name musadesk-relay \
   -e MUSADESK_RELAY_PUBLIC_URL='https://relay.example.com' \
   -e MUSADESK_RELAY_TRUST_PROXY=1 \
   musadesk-relay
+# (Published on 127.0.0.1 only, so the proxy peer is loopback and is
+# trusted automatically. If your proxy connects from another container
+# or host, also set MUSADESK_RELAY_TRUSTED_PROXIES to its IP/subnet —
+# the shipped docker-compose.yml does this for its Caddy network.)
 ```
 
 Easiest real deployment — Docker Compose with Caddy (automatic HTTPS),
@@ -173,7 +181,7 @@ against the live product — this has not been verified yet.)
 ## PC-side contract (implemented by `musadesk relay`)
 
 1. Generate a device secret once and store it locally with the same care
-   as a password (≥24 chars enforced; MusaDesk generates 64 hex chars and
+   as a password (≥32 chars enforced; MusaDesk generates 64 hex chars and
    persists it in `~/.config/musadesk/relay.json`, mode 0600).
 2. `POST /pc/pair/start` `{"device_id": "...", "device_secret": "...",
    "device_name": "..."}` → show `pairing_code` to the user, who approves

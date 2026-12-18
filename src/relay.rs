@@ -32,14 +32,17 @@
 //! - Sizes are capped at every hop (poll body, each request, each response).
 //! - `desktop_observe` screenshots are clamped to at most 1280×800
 //!   (screenshot minimization) even if the caller asks for more — or for
-//!   the full display by omitting `max_size`.
+//!   the full display by omitting `max_size` or setting it to `null`
+//!   (which the MCP layer would otherwise read as "no cap").
 //! - Redirects are refused, so the device secret can never be bounced to
 //!   a different origin or downgraded to HTTP.
 //! - The audit log on stderr records tool name + outcome only: never
 //!   screenshot data, typed text, labels, or any other content.
 //! - `device_id`/`device_secret`/`url` persist in
-//!   `~/.config/musadesk/relay.json` (mode 0600 on Unix). The secret is
-//!   never logged and is redacted from `Debug`.
+//!   `~/.config/musadesk/relay.json` (mode 0600 on Unix; an owner-only,
+//!   inheritance-protected DACL on Windows, applied to the temp file
+//!   before the secret is written). The secret is never logged and is
+//!   redacted from `Debug`.
 
 use std::{
     collections::HashMap,
@@ -67,8 +70,10 @@ const MAX_SMALL_BODY: usize = 64 * 1024;
 /// Cap on a poll response body (one command: method + params).
 const MAX_POLL_BODY: usize = 1024 * 1024;
 /// Minimum device_secret length the relay accepts (`MIN_DEVICE_SECRET_LEN`
-/// in relay.py). Fresh secrets are 64 hex chars, well above this.
-const MIN_DEVICE_SECRET_LEN: usize = 24;
+/// in relay.py, raised 24 → 32 in the relay audit). Fresh secrets are 64
+/// hex chars, well above this; a shorter persisted secret is refused here
+/// rather than presented to the relay to be rejected at pairing time.
+const MIN_DEVICE_SECRET_LEN: usize = 32;
 /// Cap on one forwarded JSON-RPC request, serialized. The MCP server's own
 /// line cap is 1 MiB; relay commands are far smaller in practice (the
 /// largest legitimate field is 8 KiB of typed text).
@@ -94,6 +99,11 @@ const CLOCK_SKEW_SECS: i64 = 5;
 /// grace), so hitting this means a flood; fail closed rather than forget.
 const MAX_REPLAY_ENTRIES: usize = 4096;
 const REPLAY_GRACE_SECS: i64 = 300;
+/// How long to wait for another instance's replay-cache lock before
+/// refusing the command (fail closed). The critical section is one small
+/// file write + fsync, so this is generous; a wedged lock holder must not
+/// hang command processing forever.
+const REPLAY_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for one command inside the MCP pipe. Owner confirmation times
 /// out locally after ~10 s and model work after ~60 s, so this is generous;
 /// on expiry the pipe is torn down and respawned (see [`McpPipe`]).
@@ -208,12 +218,15 @@ impl RelayConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        let id_ok = !self.device_id.is_empty()
-            && self.device_id.len() <= 128
-            && self
-                .device_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        // Match the relay's DEVICE_ID_RE exactly
+        // (`^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$` in relay.py): an id the
+        // relay will refuse at pair/start must be refused here, on load,
+        // instead of looping through pairing with a dead identity.
+        // Fresh ids are UUIDs (36 chars), well inside this shape.
+        let mut id_bytes = self.device_id.bytes();
+        let id_ok = (3..=64).contains(&self.device_id.len())
+            && id_bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && id_bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
         if !id_ok {
             return Err(RelayError::Config(
                 "persisted device_id is malformed; delete relay.json to re-pair".into(),
@@ -240,6 +253,18 @@ fn relay_config_path() -> Result<PathBuf> {
 }
 
 fn load_config(path: &Path) -> Result<Option<RelayConfig>> {
+    // Restrict access *before* reading the secret back: a relay.json left
+    // world-readable (Unix) or with an inherited, other-users DACL
+    // (Windows, e.g. written by an older build) is tightened first, and
+    // if it cannot be tightened we refuse to use it rather than keep
+    // presenting a secret other local users may already have copied.
+    tighten_private_file(path).map_err(|e| {
+        RelayError::Config(format!(
+            "cannot restrict access to {} ({e}); refusing to use it — \
+             fix its permissions or delete it to re-pair",
+            path.display()
+        ))
+    })?;
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -251,8 +276,6 @@ fn load_config(path: &Path) -> Result<Option<RelayConfig>> {
             path.display()
         )));
     }
-    #[cfg(unix)]
-    tighten_permissions(path);
     let config: RelayConfig = serde_json::from_slice(&bytes).map_err(|_| {
         RelayError::Config(format!(
             "{} is not valid relay configuration; delete it to re-pair",
@@ -263,61 +286,51 @@ fn load_config(path: &Path) -> Result<Option<RelayConfig>> {
     Ok(Some(config))
 }
 
-/// On Unix, a relay.json readable by anyone else gets tightened to 0600
-/// (with a warning) instead of silently continuing to expose the secret.
-#[cfg(unix)]
-fn tighten_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(path)
-        && meta.permissions().mode() & 0o077 != 0
+/// Restrict an existing private file to its owner: 0600 on Unix, an
+/// owner-only protected DACL on Windows. A missing file is not an error
+/// (first run); any other failure is, so callers fail closed.
+fn tighten_private_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
     {
-        eprintln!(
-            "[relay] warning: {} was accessible by other users; tightening to 0600",
-            path.display()
-        );
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
+                eprintln!(
+                    "[relay] warning: {} was accessible by other users; tightening to 0600",
+                    path.display()
+                );
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            }
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(windows)]
+    {
+        match std::fs::metadata(path) {
+            Ok(_) => windows_acl::restrict_to_owner(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Ok(())
     }
 }
 
-/// Write the config atomically (temp file + rename) with 0600 on Unix, so a
-/// crash never leaves a truncated identity behind.
+/// Write the config atomically (temp file + rename), owner-only from the
+/// moment the temp file is created, so a crash never leaves a truncated
+/// identity behind and the secret never sits in a loosely-permissioned
+/// file. If the private permissions/ACL cannot be applied, the write
+/// fails instead of persisting the secret exposed.
 fn save_config(path: &Path, config: &RelayConfig) -> Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| RelayError::Config("relay.json has no parent directory".into()))?;
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
     let mut text = serde_json::to_string_pretty(config)
         .map_err(|_| RelayError::Config("cannot serialize relay configuration".into()))?;
     text.push('\n');
-    let tmp = dir.join(format!(".relay.json.tmp-{}", uuid::Uuid::new_v4().simple()));
-    let write = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        use std::io::Write;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if write.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    write?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_private_atomic(path, &text)?;
     Ok(())
 }
 
@@ -690,6 +703,12 @@ fn now_unix() -> i64 {
 /// redelivery a second time. Recording the nonce on disk *before*
 /// execution closes that double-execution window; a cache that cannot be
 /// read or written fails closed (commands refused) rather than forgetting.
+///
+/// Reload-check-insert-persist runs under an exclusive cross-process file
+/// lock (`relay-replay.json.lock`, std `File::try_lock` — `flock` on Unix,
+/// `LockFileEx` on Windows): without it, two instances polling at once
+/// could both reload, both miss the nonce, both persist (the second
+/// rename silently dropping the first's entry), and both execute.
 #[derive(Default)]
 struct ReplayCache {
     seen: HashMap<String, i64>, // nonce -> retain-until (unix secs)
@@ -736,9 +755,30 @@ impl ReplayCache {
     }
 
     /// Record `nonce`; `false` means it was already seen (replay), the
-    /// cache is full of unexpired entries, or it cannot be persisted
-    /// (all fail closed).
+    /// cache is full of unexpired entries, the cross-process lock could
+    /// not be taken, or it cannot be persisted (all fail closed).
     fn check_and_insert(&mut self, nonce: &str, retain_until: i64, now: i64) -> bool {
+        self.check_and_insert_with_lock_timeout(nonce, retain_until, now, REPLAY_LOCK_TIMEOUT)
+    }
+
+    fn check_and_insert_with_lock_timeout(
+        &mut self,
+        nonce: &str,
+        retain_until: i64,
+        now: i64,
+        lock_timeout: Duration,
+    ) -> bool {
+        // Hold the lock across reload → check → persist so a second
+        // instance cannot interleave and execute the same nonce, and its
+        // persist cannot clobber this entry (or vice versa). The guard is
+        // the lock file handle; dropping it releases the lock.
+        let _lock = match &self.path {
+            Some(path) => match acquire_replay_lock(path, lock_timeout) {
+                Some(lock) => Some(lock),
+                None => return false,
+            },
+            None => None,
+        };
         self.reload();
         if self.broken {
             return false;
@@ -759,15 +799,97 @@ impl ReplayCache {
     }
 }
 
-/// Write `text` to `path` atomically (temp file + rename), mode 0600 on
-/// Unix. Shared by the relay identity and the replay cache.
+/// The lock file guarding the replay cache at `cache_path`:
+/// `relay-replay.json.lock` next to it.
+fn replay_lock_path(cache_path: &Path) -> PathBuf {
+    let mut name = cache_path.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Take the exclusive replay-cache lock, waiting up to `timeout` for a
+/// concurrent instance to finish its (short) critical section. `None` on
+/// any failure — the caller refuses the command rather than risk a
+/// double execution. The lock file itself is owner-only, so another local
+/// user cannot open it to hold the lock and stall commands.
+fn acquire_replay_lock(cache_path: &Path, timeout: Duration) -> Option<std::fs::File> {
+    let lock_path = replay_lock_path(cache_path);
+    if let Some(dir) = lock_path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&lock_path).ok()?;
+    tighten_private_file(&lock_path).ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+    }
+}
+
+/// Write `text` to `path` atomically (temp file + rename), owner-only
+/// from creation: mode 0600 on Unix, an owner-only protected DACL on
+/// Windows (see [`windows_acl`]). Shared by the relay identity and the
+/// replay cache. The temp file carries the restriction before any bytes
+/// are written, and the rename preserves it, so the secret is never in a
+/// file other local users can read — not even briefly.
 fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
     std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
     let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
     let write = (|| -> std::io::Result<()> {
+        let mut file = create_private_file(&tmp)?;
+        use std::io::Write;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        // Close before renaming: on Windows the temp file is created with
+        // no sharing, so an open handle would block the rename.
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if write.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write?;
+    // Belt and braces on Unix (the temp file was already 0600); on
+    // Windows the DACL set at creation survives the rename.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Create a new owner-only file at `path` (which must not exist).
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        windows_acl::create_owner_only(path)
+    }
+    #[cfg(not(windows))]
+    {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -775,22 +897,196 @@ fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&tmp)?;
-        use std::io::Write;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if write.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        options.open(path)
     }
-    write?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+}
+
+/// Owner-only file access on Windows.
+///
+/// The user profile's inherited ACL normally already excludes other
+/// standard users, but it also grants SYSTEM and Administrators, and it
+/// silently widens if the profile/config directory ACL is ever loosened.
+/// `relay.json` holds a bearer secret, so it gets the Windows equivalent
+/// of mode 0600: a protected DACL (no inheritance) granting full access
+/// to the file owner only — SDDL `D:P(A;;FA;;;OW)`. Declared directly
+/// against advapi32/kernel32, like [`enable_utf8_console`], so no extra
+/// `windows-sys` feature is needed.
+#[cfg(windows)]
+mod windows_acl {
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStrExt, io::FromRawHandle},
+        path::Path,
+    };
+
+    /// Protected DACL, allow full access to the owner (`OW`) and nobody
+    /// else. Pinned by a test so it cannot drift weaker unnoticed.
+    pub(super) const OWNER_ONLY_SDDL: &str = "D:P(A;;FA;;;OW)";
+
+    const SDDL_REVISION_1: u32 = 1;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_NEW: u32 = 1;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        security_descriptor: *mut c_void,
+        inherit_handle: i32,
     }
-    Ok(())
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            security_descriptor: *mut c_void,
+            dacl_present: *mut i32,
+            dacl: *mut *mut c_void,
+            dacl_defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            object_name: *const u16,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *const c_void,
+            sacl: *const c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut SecurityAttributes,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    /// A security descriptor allocated by advapi32, freed on drop.
+    struct Descriptor(*mut c_void);
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            // SAFETY: the pointer came from
+            // ConvertStringSecurityDescriptorToSecurityDescriptorW, which
+            // documents LocalFree as its release function.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn owner_only_descriptor() -> std::io::Result<Descriptor> {
+        let sddl = wide(std::ffi::OsStr::new(OWNER_ONLY_SDDL));
+        let mut descriptor: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `sddl` is NUL-terminated; `descriptor` is a valid
+        // out-pointer. On failure the API leaves it untouched (null).
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || descriptor.is_null() {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(Descriptor(descriptor))
+        }
+    }
+
+    /// Create a new file whose DACL is owner-only from the moment it
+    /// exists (no window with an inherited ACL), with no sharing while
+    /// the caller writes to it.
+    pub(super) fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+        let descriptor = owner_only_descriptor()?;
+        let mut attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            security_descriptor: descriptor.0,
+            inherit_handle: 0,
+        };
+        let name = wide(path.as_os_str());
+        // SAFETY: `name` is NUL-terminated and `attributes` (with its
+        // descriptor) outlives the call; CreateFileW copies the security
+        // descriptor into the new file. CREATE_NEW fails if the path
+        // already exists, matching OpenOptions::create_new.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0, // no sharing while we write the secret
+                &mut attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle as isize == -1 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            // SAFETY: a fresh, valid file handle owned by us.
+            Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+        }
+    }
+
+    /// Replace an existing file's DACL with the owner-only protected
+    /// DACL (for files written before this hardening, or loosened since).
+    pub(super) fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+        let descriptor = owner_only_descriptor()?;
+        let mut present: i32 = 0;
+        let mut defaulted: i32 = 0;
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `descriptor` is a valid security descriptor; the
+        // out-pointers are valid. The returned DACL points inside the
+        // descriptor and is used only while it is alive.
+        let ok = unsafe {
+            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+        };
+        if ok == 0 || present == 0 || dacl.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let name = wide(path.as_os_str());
+        // SAFETY: `name` is NUL-terminated; owner/group/SACL are null
+        // because only the DACL (with inheritance protection) is being
+        // set, per DACL_SECURITY_INFORMATION |
+        // PROTECTED_DACL_SECURITY_INFORMATION.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(status as i32))
+        }
+    }
 }
 
 /// Why a command was refused before reaching the MCP pipe.
@@ -841,8 +1137,13 @@ fn validate_command(
     // Notifications are refused rather than forwarded: the MCP server
     // (correctly) never answers them, which would desync the pipe, and it
     // never executes fire-and-forget mutations anyway.
-    let id_ok = matches!(request.get("id"), Some(Value::String(s)) if s.len() <= MAX_ID_BYTES)
-        || matches!(request.get("id"), Some(Value::Number(_)));
+    // Non-empty string or integer id only — the shapes the MCP layer
+    // echoes back verbatim. A float/empty id would draw a null-id error
+    // response that cannot be correlated with this command.
+    let id_ok = matches!(request.get("id"), Some(Value::String(s))
+            if !s.is_empty() && s.len() <= MAX_ID_BYTES)
+        || matches!(request.get("id"), Some(Value::Number(n))
+            if n.is_i64() || n.is_u64());
     if !id_ok || request.get("method").and_then(Value::as_str).is_none() {
         return Err(reject(
             "rejected_invalid",
@@ -903,9 +1204,15 @@ fn validate_command(
 }
 
 /// Screenshot minimization: a relayed `desktop_observe` never captures
-/// larger than 1280×800. A missing `max_size` (which would mean the full
-/// display) is filled in; an oversized one is clamped per-axis; a
-/// malformed one is left for the MCP server to reject.
+/// larger than 1280×800, whatever shape the caller sent. An oversized
+/// `max_size` is clamped per-axis; a missing, `null`, or malformed one is
+/// replaced with the cap itself (mirroring `clamp_observe_params` in
+/// relay.py). This must not merely pass malformed values through for the
+/// MCP server to reject: `max_size: null` deserializes there as `None` —
+/// "no cap", i.e. the full display — so it was a clamp bypass. The
+/// invariant on exit is that a forwarded observe always carries a
+/// concrete `max_size` within the cap, independent of how the MCP layer
+/// happens to deserialize odd shapes.
 fn clamp_observe(request: &mut Value) {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return;
@@ -917,24 +1224,24 @@ fn clamp_observe(request: &mut Value) {
         return;
     }
     let arguments = params.entry("arguments").or_insert_with(|| json!({}));
+    if !arguments.is_object() {
+        // e.g. `arguments: null` — normalize rather than forward a shape
+        // whose meaning depends on downstream deserialization.
+        *arguments = json!({});
+    }
     let Some(arguments) = arguments.as_object_mut() else {
         return;
     };
-    match arguments.get("max_size") {
-        None => {
-            arguments.insert(
-                "max_size".into(),
-                json!([MAX_OBSERVE_WIDTH, MAX_OBSERVE_HEIGHT]),
-            );
-        }
-        Some(Value::Array(size)) if size.len() == 2 => {
-            if let (Some(w), Some(h)) = (size[0].as_u64(), size[1].as_u64()) {
-                let clamped = json!([w.min(MAX_OBSERVE_WIDTH), h.min(MAX_OBSERVE_HEIGHT)]);
-                arguments.insert("max_size".into(), clamped);
+    let clamped = match arguments.get("max_size") {
+        Some(Value::Array(size)) if size.len() == 2 => match (size[0].as_u64(), size[1].as_u64()) {
+            (Some(w), Some(h)) if w >= 1 && h >= 1 => {
+                json!([w.min(MAX_OBSERVE_WIDTH), h.min(MAX_OBSERVE_HEIGHT)])
             }
-        }
-        _ => {}
-    }
+            _ => json!([MAX_OBSERVE_WIDTH, MAX_OBSERVE_HEIGHT]),
+        },
+        _ => json!([MAX_OBSERVE_WIDTH, MAX_OBSERVE_HEIGHT]),
+    };
+    arguments.insert("max_size".into(), clamped);
 }
 
 /// Audit label for a request: the tool/method name, but only from an
@@ -1038,7 +1345,26 @@ impl McpPipe {
         let bytes = tokio::time::timeout(timeout, exchange)
             .await
             .map_err(|_| "command timed out")??;
-        serde_json::from_slice(&bytes).map_err(|_| "mcp response was not JSON")
+        let response: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "mcp response was not JSON")?;
+        // The reply must be for *this* command. A mismatched id means the
+        // pipe is desynced (e.g. a late reply to an earlier request); the
+        // caller drops the pipe on this error, and the command gets a
+        // generic error instead of another command's result.
+        if !response_id_matches(request, &response) {
+            return Err("mcp response id mismatch");
+        }
+        Ok(response)
+    }
+}
+
+/// Does `response` answer `request`? Exact JSON equality of the ids —
+/// the MCP layer echoes the id verbatim, so anything else (missing,
+/// null, a different command's id) is not this command's reply.
+fn response_id_matches(request: &Value, response: &Value) -> bool {
+    match (request.get("id"), response.get("id")) {
+        (Some(request_id), Some(response_id)) => request_id == response_id,
+        _ => false,
     }
 }
 
@@ -1115,15 +1441,32 @@ struct RelayClient {
     config: RelayConfig,
 }
 
+/// Minimum TLS version for the relay connection. rustls already refuses
+/// anything below TLS 1.2; pinning it here keeps that guarantee explicit
+/// if the TLS backend ever changes.
+const MIN_TLS_VERSION: reqwest::tls::Version = reqwest::tls::Version::TLS_1_2;
+
+/// Build the relay HTTP client for `base` (already validated by
+/// [`validate_relay_url`]). Redirects are refused, and for an HTTPS relay
+/// `https_only` forbids any plain-HTTP request from this client at all,
+/// so the device secret cannot be downgraded even if a future code path
+/// constructed a different URL. The loopback-HTTP development relay is
+/// the one exception, and only because its base URL is loopback HTTP.
+fn build_http_client(base: &Url) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(base.scheme() == "https")
+        .min_tls_version(MIN_TLS_VERSION)
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(concat!("musadesk/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| RelayError::Transport("cannot initialize HTTP client"))
+}
+
 impl RelayClient {
     fn new(config: RelayConfig) -> Result<Self> {
         let base = validate_relay_url(&config.url)?;
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent(concat!("musadesk/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| RelayError::Transport("cannot initialize HTTP client"))?;
+        let http = build_http_client(&base)?;
         Ok(Self { http, base, config })
     }
 
@@ -1609,14 +1952,57 @@ mod tests {
         clamp_observe(&mut req);
         assert_eq!(req["params"]["arguments"]["max_size"], json!([1280, 800]));
 
-        // Other tools and malformed sizes are left for the MCP server.
+        // Other tools are untouched.
         let mut req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                              "params": {"name": "desktop_act", "arguments": {"max_size": [9999, 9999]}}});
         clamp_observe(&mut req);
         assert_eq!(req["params"]["arguments"]["max_size"], json!([9999, 9999]));
-        let mut req = observe_request(json!({"max_size": "huge"}));
+    }
+
+    #[test]
+    fn observe_null_and_malformed_max_size_cannot_bypass_the_clamp() {
+        // Regression: `max_size: null` used to pass through untouched and
+        // deserialize in the MCP layer as None = full display.
+        for arguments in [
+            json!({"max_size": null}),
+            json!({"max_size": "huge"}),
+            json!({"max_size": [null, null]}),
+            json!({"max_size": [3840]}),
+            json!({"max_size": [3840, 2160, 1]}),
+            json!({"max_size": [-3840, 2160]}),
+            json!({"max_size": [3840.0, 2160.0]}),
+            json!({"max_size": [0, 2160]}),
+            json!({"max_size": {"width": 3840, "height": 2160}}),
+        ] {
+            let mut req = observe_request(arguments.clone());
+            clamp_observe(&mut req);
+            assert_eq!(
+                req["params"]["arguments"]["max_size"],
+                json!([1280, 800]),
+                "{arguments} must be forced to the cap"
+            );
+        }
+        // `arguments: null` is normalized to a capped observe, not
+        // forwarded as a shape whose meaning is up to the MCP layer.
+        let mut req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "desktop_observe", "arguments": null}});
         clamp_observe(&mut req);
-        assert_eq!(req["params"]["arguments"]["max_size"], json!("huge"));
+        assert_eq!(req["params"]["arguments"]["max_size"], json!([1280, 800]));
+
+        // End to end through validate_command: the forwarded request for a
+        // null max_size carries the cap.
+        let now = 1_700_000_000;
+        let mut replay = ReplayCache::default();
+        let cmd = command(
+            "n-null-size",
+            json!(now + 120),
+            observe_request(json!({"max_size": null})),
+        );
+        let forwarded = validate_command(&cmd, &mut replay, now).unwrap();
+        assert_eq!(
+            forwarded["params"]["arguments"]["max_size"],
+            json!([1280, 800])
+        );
     }
 
     #[test]
@@ -1736,6 +2122,89 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_instances_cannot_both_claim_the_same_nonce() {
+        // Regression: reload-check-persist without a cross-process lock
+        // let two instances polling at once both miss the nonce and both
+        // execute; concurrent distinct nonces could also clobber each
+        // other's persisted entries.
+        let dir = std::env::temp_dir().join(format!(
+            "musadesk-replay-race-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("relay-replay.json");
+        let now = 1_700_000_000;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let claims: Vec<bool> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let barrier = barrier.clone();
+                    let path = path.clone();
+                    scope.spawn(move || {
+                        let mut cache = ReplayCache::persistent(path);
+                        barrier.wait();
+                        cache.check_and_insert("raced-nonce", now + 600, now)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(
+            claims.iter().filter(|claimed| **claimed).count(),
+            1,
+            "exactly one instance may claim the nonce: {claims:?}"
+        );
+
+        // Distinct nonces claimed concurrently are all persisted (no
+        // lost update from a clobbering rename).
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let barrier = barrier.clone();
+                let path = path.clone();
+                scope.spawn(move || {
+                    let mut cache = ReplayCache::persistent(path);
+                    barrier.wait();
+                    assert!(cache.check_and_insert(&format!("nonce-{i}"), now + 600, now));
+                });
+            }
+        });
+        let mut restarted = ReplayCache::persistent(path.clone());
+        for i in 0..8 {
+            assert!(
+                !restarted.check_and_insert(&format!("nonce-{i}"), now + 600, now),
+                "nonce-{i} must survive concurrent persists"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_cache_fails_closed_when_the_lock_is_held() {
+        let dir = std::env::temp_dir().join(format!(
+            "musadesk-replay-lock-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("relay-replay.json");
+        let now = 1_700_000_000;
+        // Another holder (a wedged instance, or a local process that
+        // grabbed the lock file) must cause refusal, not execution
+        // without the replay check.
+        let held = acquire_replay_lock(&path, Duration::from_secs(1)).unwrap();
+        let mut cache = ReplayCache::persistent(path.clone());
+        assert!(!cache.check_and_insert_with_lock_timeout(
+            "nonce-1",
+            now + 600,
+            now,
+            Duration::from_millis(100)
+        ));
+        drop(held);
+        // Once released, the same nonce is claimable exactly once.
+        assert!(cache.check_and_insert("nonce-1", now + 600, now));
+        assert!(!cache.check_and_insert("nonce-1", now + 600, now));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_tools_list_and_tools_call_are_relayed() {
         let now = 1_700_000_000;
         let mut replay = ReplayCache::default();
@@ -1843,6 +2312,13 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "relay.json must be 0600");
+            // A relay.json loosened since (or written by an older build)
+            // is tightened back to 0600 on load, before the secret is read.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let reloaded = resolve_config(&path, None).unwrap();
+            assert_eq!(reloaded.device_secret, other.device_secret);
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "load must re-tighten relay.json");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1969,8 +2445,106 @@ mod tests {
     fn fresh_device_secret_meets_relay_minimum() {
         let config = RelayConfig::fresh("https://relay.example.com".into());
         assert!(config.device_secret.len() >= MIN_DEVICE_SECRET_LEN);
-        assert!(config.device_secret.len() >= 24);
+        // The relay's minimum is 32 (relay.py MIN_DEVICE_SECRET_LEN); the
+        // client previously accepted 24 and would loop at pairing.
+        assert_eq!(MIN_DEVICE_SECRET_LEN, 32);
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn persisted_identity_must_match_the_relay_contract() {
+        let base = RelayConfig::fresh("https://relay.example.com".into());
+        let with = |device_id: &str, secret_len: usize| RelayConfig {
+            device_id: device_id.to_string(),
+            device_secret: "a".repeat(secret_len),
+            url: base.url.clone(),
+        };
+        // Secret length: 31 is refused here, 32 (the relay minimum) passes.
+        assert!(with(&base.device_id, 31).validate().is_err());
+        assert!(with(&base.device_id, 32).validate().is_ok());
+        // device_id shape matches relay.py DEVICE_ID_RE
+        // (^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$): UUIDs pass; too short,
+        // too long, and non-alphanumeric-first ids are refused on load
+        // instead of failing pair/start forever.
+        assert!(with(&base.device_id, 64).validate().is_ok());
+        assert!(with("abc", 64).validate().is_ok());
+        assert!(with("a.b-c_d", 64).validate().is_ok());
+        for bad in ["", "ab", "-abc", ".abc", "_abc", "a b", "ab/c"] {
+            assert!(with(bad, 64).validate().is_err(), "{bad:?} must be refused");
+        }
+        assert!(with(&"a".repeat(64), 64).validate().is_ok());
+        assert!(with(&"a".repeat(65), 64).validate().is_err());
+    }
+
+    #[test]
+    fn http_client_pins_tls_floor_and_https_only() {
+        assert_eq!(MIN_TLS_VERSION, reqwest::tls::Version::TLS_1_2);
+        // HTTPS relay: builds (https_only + TLS floor applied inside).
+        let https = validate_relay_url("https://relay.example.com").unwrap();
+        assert!(build_http_client(&https).is_ok());
+        // Loopback HTTP development relay still builds; https_only is
+        // scoped to HTTPS bases so this stays usable.
+        let loopback = validate_relay_url("http://127.0.0.1:8080").unwrap();
+        assert!(build_http_client(&loopback).is_ok());
+    }
+
+    #[test]
+    fn mcp_response_id_must_match_the_command() {
+        let request = json!({"jsonrpc": "2.0", "id": "cmd-1", "method": "tools/list"});
+        assert!(response_id_matches(
+            &request,
+            &json!({"jsonrpc": "2.0", "id": "cmd-1", "result": {}})
+        ));
+        for bad in [
+            json!({"jsonrpc": "2.0", "id": "cmd-2", "result": {}}),
+            json!({"jsonrpc": "2.0", "id": null, "result": {}}),
+            json!({"jsonrpc": "2.0", "result": {}}),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
+        ] {
+            assert!(!response_id_matches(&request, &bad), "{bad}");
+        }
+        // Empty/float command ids are refused before the pipe, so they
+        // can never draw an uncorrelated null-id error response.
+        let now = 1_700_000_000;
+        let mut replay = ReplayCache::default();
+        for id in [json!(""), json!(1.5), json!(null), json!(true)] {
+            let mut cmd = command(
+                "n-bad-id",
+                json!(now + 120),
+                json!({"jsonrpc": "2.0", "method": "tools/list"}),
+            );
+            cmd.request["id"] = id.clone();
+            cmd.command_id = id;
+            assert_eq!(
+                validate_command(&cmd, &mut replay, now)
+                    .unwrap_err()
+                    .outcome,
+                "rejected_invalid"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relay_json_gets_owner_only_acl_and_still_round_trips() {
+        // The DACL must stay exactly owner-only/protected; weakening it
+        // (adding a group, dropping the P flag) fails this pin.
+        assert_eq!(windows_acl::OWNER_ONLY_SDDL, "D:P(A;;FA;;;OW)");
+        let dir = std::env::temp_dir().join(format!(
+            "musadesk-relay-acl-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("relay.json");
+        let config = resolve_config(&path, Some("https://relay.example.com")).unwrap();
+        // Owner can still read it back and replace it (fresh identity on
+        // host change rewrites the file under the protected DACL).
+        let again = resolve_config(&path, None).unwrap();
+        assert_eq!(again.device_secret, config.device_secret);
+        let other = resolve_config(&path, Some("https://other.example.com")).unwrap();
+        assert_ne!(other.device_secret, config.device_secret);
+        let reloaded = resolve_config(&path, None).unwrap();
+        assert_eq!(reloaded.device_secret, other.device_secret);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

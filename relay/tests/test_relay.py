@@ -13,6 +13,8 @@ import http.client
 import json
 import re
 import secrets
+import socket
+import time
 import sys
 import tempfile
 import threading
@@ -28,6 +30,7 @@ DEVICE_ID = "test-pc-1"
 DEVICE_SECRET = "device-secret-" + "x" * 32
 SCREENSHOT_MARKER = "FAKE-SCREENSHOT-DATA-" + "A" * 64
 REDIRECT_URI = "https://gemini.example.test/oauth/callback"
+SESSION_COOKIE = "__Host-musadesk_session"  # cookie_secure defaults on
 
 
 class Client:
@@ -130,8 +133,9 @@ class RelayTestCase(unittest.TestCase):
             host="127.0.0.1", port=0,
             state_file=str(cls.state_file), audit_file=str(cls.audit_file),
             owner_username="owner",
-            owner_password_hash=relay_mod.hash_password(OWNER_PASSWORD,
-                                                        iterations=1_000),
+            owner_password_hash=relay_mod.hash_password(
+                OWNER_PASSWORD,
+                iterations=relay_mod.PBKDF2_MIN_ITERATIONS),
             command_timeout=10, poll_max_timeout=5,
             rate_limits={k: (10_000, 60) for k in relay_mod.Config().rate_limits},
         )
@@ -160,7 +164,7 @@ class RelayTestCase(unittest.TestCase):
             {"csrf_token": extract_csrf(page), "next": "/pair",
              "username": "owner", "password": OWNER_PASSWORD}, form=True)
         assert status == 302, status
-        assert "musadesk_session" in client.cookies
+        assert SESSION_COOKIE in client.cookies
         return client, headers
 
     @classmethod
@@ -263,11 +267,13 @@ class RelayTestCase(unittest.TestCase):
             "csrf_token": extract_csrf(page), "next": "/pair",
             "username": "owner", "password": "wrong"}, form=True)
         self.assertIn("Invalid username or password", page)
-        self.assertNotIn("musadesk_session", client.cookies)
+        self.assertNotIn(SESSION_COOKIE, client.cookies)
         _, headers = self._owner_login()
         cookie = headers["set-cookie"]
-        for flag in ("HttpOnly", "Secure", "SameSite=Lax"):
+        self.assertTrue(cookie.startswith(SESSION_COOKIE + "="), cookie)
+        for flag in ("HttpOnly", "Secure", "SameSite=Lax", "Path=/"):
             self.assertIn(flag, cookie)
+        self.assertNotIn("Domain=", cookie)  # required for __Host-
 
     def test_csrf_required_on_owner_forms(self):
         owner, _ = self._owner_login()
@@ -514,7 +520,7 @@ class RelayTestCase(unittest.TestCase):
         owner, _ = self._owner_login()
         # Backdate this session's password login beyond the step-up window.
         relay = self.server.relay
-        digest = relay_mod.sha256_hex(owner.cookies["musadesk_session"])
+        digest = relay_mod.sha256_hex(owner.cookies[SESSION_COOKIE])
         with relay.state.lock:
             relay.state.data["sessions"][digest]["auth_time"] = (
                 relay_mod.now() - relay_mod.STEP_UP_TTL - 60)
@@ -558,13 +564,301 @@ class RelayTestCase(unittest.TestCase):
             self.assertNotIn("filler-0", relay.state.data["clients"])
 
 
+    # -- regression: pair action allowlist / step-up bypass ------------------
+    def _start_pairing(self, device_id, secret):
+        pc = Client(self.port)
+        status, _, _, body = pc.request("POST", "/pc/pair/start", {
+            "device_id": device_id, "device_secret": secret,
+            "device_name": "Regression PC"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "pending", body)
+        return body["pairing_code"]
+
+    def test_pair_unknown_action_cannot_approve_or_bypass_step_up(self):
+        secret = "regression-secret-" + "y" * 32
+        code = self._start_pairing("regression-pc-1", secret)
+        owner, _ = self._owner_login()
+        # Stale session: step-up would block a real "approve".
+        relay = self.server.relay
+        digest = relay_mod.sha256_hex(owner.cookies[SESSION_COOKIE])
+        with relay.state.lock:
+            relay.state.data["sessions"][digest]["auth_time"] = (
+                relay_mod.now() - relay_mod.STEP_UP_TTL - 60)
+        status, _, page, _ = owner.request("GET", "/pair")
+        csrf = extract_csrf(page)
+        for action in ("", "Approve", "approve ", "yes", "revoke", "x"):
+            status, _, page, _ = owner.request("POST", "/pair", {
+                "csrf_token": csrf, "code": code, "action": action},
+                form=True)
+            self.assertEqual(status, 400, (action, page))
+            self.assertIn("Unknown action", page)
+        with relay.state.lock:
+            self.assertNotIn("regression-pc-1", relay.state.data["devices"])
+        # Even a fresh session cannot approve via an unknown action...
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": code,
+            "action": "whatever"}, form=True)
+        self.assertEqual(status, 400, page)
+        with relay.state.lock:
+            self.assertNotIn("regression-pc-1", relay.state.data["devices"])
+        # ...but the real approve still works, then clean up.
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": code,
+            "action": "approve"}, form=True)
+        self.assertIn("Paired", page)
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "action": "revoke_device",
+            "device_id": "regression-pc-1"}, form=True)
+        self.assertIn("Device revoked", page)
+
+    def test_session_rotation_on_login(self):
+        owner, _ = self._owner_login()
+        old_token = owner.cookies[SESSION_COOKIE]
+        # Logging in again (step-up) rotates: old session dies.
+        status, _, page, _ = owner.request("GET", "/login?next=/pair")
+        status, headers, _, _ = owner.request("POST", "/login", {
+            "csrf_token": extract_csrf(page), "next": "/pair",
+            "username": "owner", "password": OWNER_PASSWORD}, form=True)
+        self.assertEqual(status, 302)
+        self.assertNotEqual(owner.cookies[SESSION_COOKIE], old_token)
+        stale = Client(self.port)
+        stale.cookies[SESSION_COOKIE] = old_token
+        status, headers, _, _ = stale.request("GET", "/pair")
+        self.assertEqual(status, 302)
+        self.assertIn("/login", headers["location"])
+        status, _, page, _ = owner.request("GET", "/pair")
+        self.assertEqual(status, 200)
+
+    def test_session_limit_evicts_oldest(self):
+        relay = self.server.relay
+        seeded = {}
+        base = relay_mod.now() - 10_000
+        for i in range(relay_mod.MAX_SESSIONS + 5):
+            digest = relay_mod.sha256_hex(f"seeded-session-{i}")
+            seeded[digest] = {"exp": relay_mod.now() + 3600,
+                              "csrf": "x", "auth_time": base + i,
+                              "created": base + i}
+        with relay.state.lock:
+            relay.state.data["sessions"].update(seeded)
+        try:
+            owner, _ = self._owner_login()
+            with relay.state.lock:
+                sessions = relay.state.data["sessions"]
+                self.assertLessEqual(len(sessions), relay_mod.MAX_SESSIONS)
+                # The oldest seeded sessions were evicted first.
+                self.assertNotIn(relay_mod.sha256_hex("seeded-session-0"),
+                                 sessions)
+                self.assertIn(
+                    relay_mod.sha256_hex(owner.cookies[SESSION_COOKIE]),
+                    sessions)
+        finally:
+            with relay.state.lock:
+                for digest in seeded:
+                    relay.state.data["sessions"].pop(digest, None)
+
+    def test_host_header_not_reflected_into_discovery(self):
+        client = Client(self.port)
+        status, _, _, body = client.request(
+            "GET", "/.well-known/oauth-authorization-server",
+            headers={"Host": "evil.example.test",
+                     "X-Forwarded-Proto": "https",
+                     "X-Forwarded-Host": "evil.example.test"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("evil.example.test", body["issuer"])
+        self.assertTrue(body["issuer"].startswith("http://127.0.0.1"),
+                        body["issuer"])
+
+    def test_unauthenticated_pc_requests_do_not_consume_device_bucket(self):
+        relay = self.server.relay
+        with relay.limiter.lock:
+            relay.limiter.events.pop("pc_device:victim-pc-9", None)
+        pc = Client(self.port)
+        for _ in range(5):
+            status, _, _, _ = pc.request(
+                "GET", "/pc/poll?timeout=0",
+                headers={"X-Device-Id": "victim-pc-9",
+                         "Authorization": "Bearer wrong-secret-wrong"})
+            self.assertEqual(status, 401)
+            status, _, _, _ = pc.request(
+                "POST", "/pc/respond",
+                {"command_id": "0" * 32, "nonce": "x", "result": {}},
+                headers={"X-Device-Id": "victim-pc-9",
+                         "Authorization": "Bearer wrong-secret-wrong"})
+            self.assertEqual(status, 401)
+        with relay.limiter.lock:
+            self.assertNotIn("pc_device:victim-pc-9",
+                             relay.limiter.events)
+
+    def test_revoked_device_poll_never_receives_command(self):
+        secret = "revoke-poll-secret-" + "z" * 32
+        device_id = "revoke-poll-pc"
+        code = self._start_pairing(device_id, secret)
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": code,
+            "action": "approve"}, form=True)
+        self.assertIn("Paired", page)
+        relay = self.server.relay
+
+        def enqueue(cid):
+            cmd = relay_mod.Command(
+                command_id=cid, device_id=device_id, nonce="n-" + cid,
+                method="tools/call",
+                params={"name": "desktop_act", "arguments": {}},
+                tool_name="desktop_act", created=relay_mod.now(),
+                expires=relay_mod.now() + 60)
+            self.assertTrue(relay.queue.enqueue(cmd))
+            return cmd
+
+        queued_before_revoke = enqueue("revoke-cmd-before")
+        poll_result = {}
+
+        def poll():
+            pc = Client(self.port)
+            poll_result["r"] = pc.request(
+                "GET", "/pc/poll?timeout=5",
+                headers={"X-Device-Id": device_id,
+                         "Authorization": f"Bearer {secret}"})
+
+        # Revoke fails the already-queued command immediately.
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "action": "revoke_device",
+            "device_id": device_id}, form=True)
+        self.assertIn("Device revoked", page)
+        self.assertTrue(queued_before_revoke.answered)
+        self.assertIsNotNone(queued_before_revoke.error)
+        relay.queue.finish(queued_before_revoke)
+        # Second half: a poll that authenticated while paired and is
+        # waiting when the owner revokes must get 401 at delivery
+        # time, never a command enqueued after the revoke.
+        code = self._start_pairing(device_id, secret)
+        owner, _ = self._owner_login()
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "code": code,
+            "action": "approve"}, form=True)
+        self.assertIn("Paired", page)
+        thread = threading.Thread(target=poll, daemon=True)
+        thread.start()
+        time.sleep(0.5)  # poll is authenticated and waiting
+        status, _, page, _ = owner.request("GET", "/pair")
+        status, _, page, _ = owner.request("POST", "/pair", {
+            "csrf_token": extract_csrf(page), "action": "revoke_device",
+            "device_id": device_id}, form=True)
+        self.assertIn("Device revoked", page)
+        late = enqueue("revoke-cmd-late")
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        status, _, raw, body = poll_result["r"]
+        self.assertEqual(status, 401, raw)
+        self.assertNotIn("revoke-cmd-late", raw)
+        self.assertTrue(late.answered)
+        self.assertIsNotNone(late.error)
+        relay.queue.finish(late)
+
+    def test_revoke_requires_authenticated_owning_client(self):
+        registration, tokens = self.get_tokens()
+        client = Client(self.port)
+        # No client auth at all: 200 (RFC 7009) but token survives.
+        status, _, _, _ = client.request(
+            "POST", "/revoke", {"token": tokens["access_token"]}, form=True)
+        self.assertEqual(status, 200)
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 200)
+        # A different (authenticated) client cannot revoke it either.
+        other = self.register_client()
+        status, _, _, _ = client.request("POST", "/revoke", {
+            "token": tokens["access_token"],
+            "client_id": other["client_id"]}, form=True)
+        self.assertEqual(status, 200)
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 200)
+        # The owning client can.
+        status, _, _, _ = client.request("POST", "/revoke", {
+            "token": tokens["access_token"],
+            "client_id": registration["client_id"]}, form=True)
+        self.assertEqual(status, 200)
+        status, _, _, _ = self.mcp(tokens["access_token"], {
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        self.assertEqual(status, 401)
+
+    def test_revoke_confidential_client_wrong_secret(self):
+        registration = self.register_client("client_secret_post")
+        params, verifier = self.authorize(registration["client_id"])
+        client = Client(self.port)
+        status, _, _, tokens = client.request("POST", "/token", {
+            "grant_type": "authorization_code", "code": params["code"],
+            "redirect_uri": REDIRECT_URI,
+            "client_id": registration["client_id"],
+            "client_secret": registration["client_secret"],
+            "code_verifier": verifier}, form=True)
+        self.assertEqual(status, 200, tokens)
+        status, _, _, _ = client.request("POST", "/revoke", {
+            "token": tokens["refresh_token"],
+            "client_id": registration["client_id"],
+            "client_secret": "wrong-secret"}, form=True)
+        self.assertEqual(status, 200)
+        # Refresh family survived the unauthenticated revoke attempt.
+        status, _, _, rotated = client.request("POST", "/token", {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": registration["client_id"],
+            "client_secret": registration["client_secret"]}, form=True)
+        self.assertEqual(status, 200, rotated)
+
+
 class UnitTestCase(unittest.TestCase):
     def test_password_hash_roundtrip(self):
-        stored = relay_mod.hash_password("hunter2", iterations=1_000)
-        self.assertTrue(stored.startswith("pbkdf2_sha256$1000$"))
+        stored = relay_mod.hash_password("hunter2")
+        self.assertTrue(stored.startswith(
+            f"pbkdf2_sha256${relay_mod.PBKDF2_MIN_ITERATIONS}$"))
         self.assertTrue(relay_mod.verify_password_hash("hunter2", stored))
         self.assertFalse(relay_mod.verify_password_hash("hunter3", stored))
         self.assertFalse(relay_mod.verify_password_hash("hunter2", "garbage"))
+        with self.assertRaises(ValueError):
+            relay_mod.hash_password("hunter2", iterations=1_000)
+
+    @staticmethod
+    def _fake_hash(iterations=relay_mod.PBKDF2_MIN_ITERATIONS,
+                   salt=b"s" * 16, dk=b"d" * 32):
+        return "pbkdf2_sha256${}${}${}".format(
+            iterations,
+            base64.b64encode(salt).decode(),
+            base64.b64encode(dk).decode())
+
+    def test_pbkdf2_weak_or_malformed_hashes_rejected(self):
+        weak = [
+            self._fake_hash(iterations=1_000),          # too few iterations
+            self._fake_hash(iterations=599_999),
+            self._fake_hash(salt=b"s" * 8),             # short salt
+            self._fake_hash(salt=b""),                  # empty salt
+            self._fake_hash(dk=b"d" * 16),              # truncated key
+            self._fake_hash(dk=b"d"),                   # 1-byte key
+            self._fake_hash(dk=b"d" * 128),             # oversized key
+            self._fake_hash() + "$extra",               # extra field
+            self._fake_hash().replace("$600000$", "$+600000$"),
+            self._fake_hash().replace("$600000$", "$ 600000$"),
+            "pbkdf2_sha256$600000$not!b64$" + base64.b64encode(b"d" * 32).decode(),
+            # non-canonical base64 (padding stripped)
+            self._fake_hash().rstrip("="),
+        ]
+        for stored in weak:
+            self.assertIsNone(relay_mod.parse_password_hash(stored), stored)
+            self.assertFalse(
+                relay_mod.verify_password_hash("hunter2", stored), stored)
+            cfg = relay_mod.Config(owner_password_hash=stored)
+            with self.assertRaises(SystemExit, msg=stored):
+                cfg.check_owner_config()
+        cfg = relay_mod.Config(owner_password_hash=self._fake_hash())
+        cfg.check_owner_config()  # structurally strong hash is accepted
 
     def test_clamp_observe(self):
         params = relay_mod.clamp_observe_params(
@@ -648,6 +942,160 @@ class UnitTestCase(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertGreater(retry, 0)
         self.assertTrue(limiter.allow("bucket", "other")[0])
+
+
+    def test_client_ip_forwarded_only_from_trusted_peer(self):
+        resolve = relay_mod.resolve_client_ip
+        spoof = {"X-Forwarded-For": "1.2.3.4", "X-Real-IP": "1.2.3.4"}
+        # Untrusted direct peer: forwarded headers ignored entirely.
+        self.assertEqual(resolve("203.0.113.9", spoof, True), "203.0.113.9")
+        # trust_proxy off: ignored even from loopback.
+        self.assertEqual(resolve("127.0.0.1", spoof, False), "127.0.0.1")
+        # Loopback proxy that appends the real client: a client-prepended
+        # spoof entry is skipped, rightmost untrusted hop wins.
+        headers = {"X-Forwarded-For": "1.2.3.4, 198.51.100.7"}
+        self.assertEqual(resolve("127.0.0.1", headers, True), "198.51.100.7")
+        # Trusted proxy CIDR chain: trusted hops on the right are skipped.
+        headers = {"X-Forwarded-For": "1.2.3.4, 198.51.100.7, 172.18.0.2"}
+        self.assertEqual(
+            resolve("172.18.0.3", headers, True, ("172.18.0.0/16",)),
+            "198.51.100.7")
+        # Same chain from an untrusted peer is ignored.
+        self.assertEqual(
+            resolve("203.0.113.9", headers, True, ("172.18.0.0/16",)),
+            "203.0.113.9")
+        # X-Real-IP only as fallback (no XFF), only from trusted peer.
+        self.assertEqual(
+            resolve("127.0.0.1", {"X-Real-IP": "198.51.100.8"}, True),
+            "198.51.100.8")
+        self.assertEqual(
+            resolve("127.0.0.1",
+                    {"X-Forwarded-For": "198.51.100.7",
+                     "X-Real-IP": "1.2.3.4"}, True),
+            "198.51.100.7")
+        # Malformed chain falls back to the peer, never to a guess.
+        self.assertEqual(
+            resolve("127.0.0.1", {"X-Forwarded-For": "garbage"}, True),
+            "127.0.0.1")
+        # Forwarded proto likewise.
+        proto = relay_mod.resolve_forwarded_proto
+        self.assertEqual(
+            proto("203.0.113.9", {"X-Forwarded-Proto": "https"}, True), "")
+        self.assertEqual(
+            proto("127.0.0.1", {"X-Forwarded-Proto": "https"}, True),
+            "https")
+        self.assertEqual(
+            proto("127.0.0.1", {"X-Forwarded-Proto": "https, http"}, True),
+            "http")
+
+    def test_public_url_required_beyond_loopback(self):
+        strong = self._fake_hash()
+        # Non-loopback bind without public URL: refused (Host poisoning).
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(host="0.0.0.0",
+                             owner_password_hash=strong).check_owner_config()
+        # Trusted proxy without public URL: refused.
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(trust_proxy=True,
+                             owner_password_hash=strong).check_owner_config()
+        # Public URL that is itself loopback in those deployments: refused.
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(
+                host="0.0.0.0", owner_password_hash=strong,
+                public_url="https://127.0.0.1:8443").check_owner_config()
+        # Proper deployment passes.
+        relay_mod.Config(
+            host="0.0.0.0", owner_password_hash=strong, trust_proxy=True,
+            trusted_proxies=("172.18.0.0/16",),
+            public_url="https://relay.example.com").check_owner_config()
+        # Bogus trusted-proxy entry refused at startup.
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(
+                trust_proxy=True, owner_password_hash=strong,
+                trusted_proxies=("not-a-cidr",),
+                public_url="https://relay.example.com").check_owner_config()
+
+    def test_insecure_cookies_refused_beyond_loopback(self):
+        strong = self._fake_hash()
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(
+                host="0.0.0.0", owner_password_hash=strong,
+                public_url="https://relay.example.com",
+                cookie_secure=False).check_owner_config()
+        with self.assertRaises(SystemExit):
+            relay_mod.Config(
+                trust_proxy=True, owner_password_hash=strong,
+                public_url="https://relay.example.com",
+                cookie_secure=False).check_owner_config()
+        # Loopback dev may still drop Secure.
+        relay_mod.Config(owner_password_plain="a-long-enough-password",
+                         cookie_secure=False).check_owner_config()
+
+    def _spin_server(self, **overrides):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        config = relay_mod.Config(
+            host="127.0.0.1", port=0,
+            state_file=str(root / "state.json"),
+            audit_file=str(root / "audit.jsonl"),
+            owner_password_hash=self._fake_hash(),
+            rate_limits={k: (10_000, 60)
+                         for k in relay_mod.Config().rate_limits},
+            **overrides)
+        server = relay_mod.make_server(config)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, server.server_address[1]
+
+    def test_header_timeout_closes_slow_loris(self):
+        _, port = self._spin_server(header_timeout=0.3)
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            sock.settimeout(5)
+            started = time.time()
+            data = sock.recv(4096)  # server must close, not wait 75s
+            self.assertEqual(data, b"")
+            self.assertLess(time.time() - started, 4)
+        finally:
+            sock.close()
+
+    def test_thread_cap_rejects_excess_connections(self):
+        _, port = self._spin_server(max_concurrent_requests=1,
+                                    header_timeout=10)
+        hold = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            hold.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            time.sleep(0.3)  # the one handler thread is occupied
+            client = Client(port)
+            status, _, _, _ = client.request("GET", "/healthz")
+            self.assertEqual(status, 503)
+        finally:
+            hold.close()
+        # Once the slot frees, requests succeed again.
+        deadline = time.time() + 5
+        while True:
+            client = Client(port)
+            status, _, _, body = client.request("GET", "/healthz")
+            if status == 200:
+                break
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.1)
+        self.assertEqual(body, {"status": "ok"})
+
+    def test_cancel_device_fails_queued_commands(self):
+        queue = relay_mod.CommandQueue()
+        cmd = relay_mod.Command(
+            command_id="c1", device_id="pc", nonce="n1",
+            method="tools/list", params={}, tool_name="",
+            created=relay_mod.now(), expires=relay_mod.now() + 60)
+        queue.enqueue(cmd)
+        self.assertEqual(queue.cancel_device("pc", "revoked"), 1)
+        self.assertTrue(cmd.answered)
+        self.assertIsNone(queue.poll("pc", 0))
 
 
 if __name__ == "__main__":

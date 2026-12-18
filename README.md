@@ -116,7 +116,7 @@ MusaDesk ships a self-hosted relay (`relay/`, dependency-free Python) so Gemini 
      musadesk-relay
    ```
 
-   Put a TLS reverse proxy (Caddy/nginx/Traefik) in front; e.g. Caddy: `relay.example.com { reverse_proxy 127.0.0.1:8080 }`. Full details: [relay/README.md](relay/README.md).
+   Put a TLS reverse proxy (Caddy/nginx/Traefik) in front; e.g. Caddy: `relay.example.com { reverse_proxy 127.0.0.1:8080 }`. `MUSADESK_RELAY_PUBLIC_URL` is required for any non-loopback deployment, and forwarded headers are trusted only from loopback or `MUSADESK_RELAY_TRUSTED_PROXIES` (the shipped `relay/docker-compose.yml` + Caddy setup handles both). Full details: [relay/README.md](relay/README.md).
 
 2. **Pair your PC** (shows a one-time code; approve it at `https://relay.example.com/pair` after logging in):
 
