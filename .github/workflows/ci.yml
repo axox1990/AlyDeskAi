@@ -84,6 +84,15 @@ jobs:
           & $iscc /DAppVersion=0.0.0-ci /DSourceDir=target\debug installer\alydeskai.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item dist\alydeskai-setup-x86_64.exe
+      - name: Upload Windows build for owner retest
+        uses: actions/upload-artifact@v4
+        with:
+          name: alydeskai-windows-x86_64
+          path: |
+            dist/alydeskai-setup-x86_64.exe
+            target/debug/alydeskai.exe
+          if-no-files-found: error
+          retention-days: 14
 
   python:
     name: CI / Python (relay + engines)
