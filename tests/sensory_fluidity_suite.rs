@@ -662,28 +662,17 @@ async fn explicit_targets_bypass_motor_and_query_fallbacks_only_locate() {
             true,
         ),
     ] {
-        // A reviewed drag that still needs grounding locates against
-        // the confirmation re-capture (frame 2); every other locate
-        // runs against the initial frame.
-        let motor_frame = if matches!(
-            action,
-            Action::Drag {
-                from: Target::Point(_),
-                to: Target::Query(_)
-            }
-        ) {
-            2
-        } else {
-            1
-        };
+        // Local actions execute directly (2026-12-19 safety model), so
+        // every locate runs against the initial frame.
+        let motor_frame = 1;
         let io = harness(vec![MotorEvent::Target {
             observation_id: motor_frame,
             point: END,
             bounds: None,
         }]);
         let control = io.start().await;
-        // Point clicks/drags bypass the motor but not the owner: they
-        // are held for review and apply against the re-captured frame.
+        // Point clicks/drags bypass the motor and execute directly for
+        // the local owner.
         let reviewed = submit_confirmed(&control, action).await;
         assert_eq!(
             *io.applied.lock().unwrap(),
