@@ -5,6 +5,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use alydeskai::{
+    audio::{AudioBackend, AudioError},
+    control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
+    desktop::*,
+    models::*,
+    overlay::*,
+};
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::{
     StreamExt,
@@ -12,13 +19,6 @@ use futures::{
     stream::{self, BoxStream},
 };
 use image::RgbaImage;
-use musadesk::{
-    audio::{AudioBackend, AudioError},
-    control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
-    desktop::*,
-    models::*,
-    overlay::*,
-};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 

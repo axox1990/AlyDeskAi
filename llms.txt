@@ -1,4 +1,4 @@
-# MusaDesk
+# AlyDeskAi
 
 > AI desktop control for Windows 11, Linux, and macOS, forked from DeskDive by lymvista (thank you to the original author; MIT OR Apache-2.0 notices preserved in NOTICE). Fast human-like mouse/keyboard, Arabic+English safety gate with owner confirmation, any-model routing (Gemini Live, DeepSeek, Anthropic, OpenAI-compatible, Ollama), local MCP stdio server, and a self-hosted HTTPS relay so Gemini / Claude phone custom connectors can control the PC with confirm-all remote policy.
 
@@ -6,10 +6,10 @@
 
 - [Repository](https://github.com/axox1990/MusaDesk): Source code and issue tracker
 - [README](https://github.com/axox1990/MusaDesk/blob/main/README.md): Install commands (Windows/Linux/macOS), doctor/run, MCP, phone connector, safety model — Arabic + English
-- [Example Routing Configuration](https://raw.githubusercontent.com/axox1990/MusaDesk/main/musadesk.example.toml)
-- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.sh): Requires MUSADESK_BASE_URL pointing at a trusted MusaDesk release; SHA256 verified
-- [Install Script (Windows)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.ps1): Requires MUSADESK_BASE_URL pointing at a trusted MusaDesk release; SHA256 verified
+- [Example Routing Configuration](https://raw.githubusercontent.com/axox1990/MusaDesk/main/alydeskai.example.toml)
+- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.sh): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
+- [Install Script (Windows)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.ps1): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
 - [Relay](https://github.com/axox1990/MusaDesk/tree/main/relay): Self-hosted MCP relay for Gemini / Claude custom connectors
 - [Security Audit](https://github.com/axox1990/MusaDesk/blob/main/SECURITY-AUDIT.md)
-- [Upstream DeskDive](https://github.com/lymvista/DeskDive): Original project MusaDesk is based on
+- [Upstream DeskDive](https://github.com/lymvista/DeskDive): Original project AlyDeskAi is based on
 - [Third-Party Notices](https://raw.githubusercontent.com/axox1990/MusaDesk/main/NOTICE)

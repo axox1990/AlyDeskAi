@@ -556,7 +556,7 @@ impl Brain for Chat {
                         // app (password manager/terminal/banking by default).
                         client.protocol.attach_note(
                             &mut turn,
-                            "[Screenshot withheld by MusaDesk scope policy: the active                              window is a blocked app. Do not act on it; tell the user                              to switch to an allowed app.]",
+                            "[Screenshot withheld by AlyDeskAi scope policy: the active                              window is a blocked app. Do not act on it; tell the user                              to switch to an allowed app.]",
                         )?;
                     } else {
                         let image = media::jpeg(o.frame, client.protocol.image_limit()).await?;

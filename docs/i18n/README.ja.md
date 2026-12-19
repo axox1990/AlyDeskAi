@@ -1,4 +1,4 @@
-> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+> **AlyDeskAi fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; AlyDeskAi has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
 
 <div align="center">
 
@@ -122,7 +122,7 @@ deskdive bench --output runs/local --json
 
 ### モデルを接続して起動する
 
-1. Git 管理外のローカルディレクトリに API キーを保存します（ローカルの `Ollama` と [`musadesk.example.toml`](../../musadesk.example.toml) を使う場合はこの手順を省略できます）。
+1. Git 管理外のローカルディレクトリに API キーを保存します（ローカルの `Ollama` と [`alydeskai.example.toml`](../../alydeskai.example.toml) を使う場合はこの手順を省略できます）。
 
    ```sh
    mkdir -p ~/.config/deskdive && chmod 700 ~/.config/deskdive
@@ -140,7 +140,7 @@ deskdive bench --output runs/local --json
    deskdive run --text-only --prompt "Describe the active window."
 
    # 明示的な TOML ルーティング（Ollama、DeepSeek 高速/推論、ローカル GPU、ゲートウェイ）
-   musadesk run --config musadesk.example.toml
+   alydeskai run --config alydeskai.example.toml
    ```
 
 ---
@@ -152,7 +152,7 @@ DeskDive の既定ランタイム（`motor = "direct"`, `verify = "os"`）は **
 
 | 用途 | 推奨構成 | Skydive（月額 `$100〜$500`）とのコスト比較 | 必要な環境変数 / 設定 |
 | --- | --- | --- | --- |
-| **完全無料・オフライン** | ローカル `Ollama` + ローカル Whisper（`openai-transcribe`）+ `direct` / `os` | **$0**（自分の環境で動作、CUDA 不要） | [`musadesk.example.toml`](../../musadesk.example.toml) の `[profiles.*]` を `127.0.0.1` に向ける（キー不要） |
+| **完全無料・オフライン** | ローカル `Ollama` + ローカル Whisper（`openai-transcribe`）+ `direct` / `os` | **$0**（自分の環境で動作、CUDA 不要） | [`alydeskai.example.toml`](../../alydeskai.example.toml) の `[profiles.*]` を `127.0.0.1` に向ける（キー不要） |
 | **低コストな常用構成** | `DeepSeek`（`deepseek-chat` 高速または低思考モード）+ `direct` / `os` | 通常のトークン消費で **1 時間あたり数セント程度**（従量課金） | `DEEPSEEK_API_KEY` |
 | **リアルタイム音声 + 画面** | `Gemini 4 Live`（`models/gemini-4-live`）+ `passthrough` | ライブ接続中のみ **分単位の API 課金** | `GEMINI_API_KEY` |
 | **高速ローカル GPU** | `Dexter-1-0.8B`（`24.83 ms` ポインタ）+ `VLX-Decide-1.0-2B` | API 料金 **$0**（VRAM 約 `3.1 GiB` / `5.7 GiB`） | 任意の [`engine/dexter`](../../engine/dexter) と [`engine/vlx`](../../engine/vlx)（クラウド計画用 `OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY`） |
@@ -211,7 +211,7 @@ DeskDive の既定ランタイム（`motor = "direct"`, `verify = "os"`）は **
 
 ![キャプチャ・プランナー/ルーター・安全ゲート・ローカル実行からなる DeskDive の 4 ステップループ](../../assets/deskdive-how-it-works.png)
 
-従来のスクリーンショット往復ループはクリックのたびにクラウド応答待ちで止まります。DeskDive は [`musadesk.example.toml`](../../musadesk.example.toml) でモデルルーティングを切り替えられるようにしつつ、画面キャプチャ、OS ウィンドウフォーカス確認、安全ゲートをすべて Rust でローカル実行します。
+従来のスクリーンショット往復ループはクリックのたびにクラウド応答待ちで止まります。DeskDive は [`alydeskai.example.toml`](../../alydeskai.example.toml) でモデルルーティングを切り替えられるようにしつつ、画面キャプチャ、OS ウィンドウフォーカス確認、安全ゲートをすべて Rust でローカル実行します。
 
 ---
 

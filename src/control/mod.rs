@@ -169,7 +169,7 @@ pub enum SessionEvent {
     State(SessionState),
     Text(String),
     Error(String),
-    /// A standalone status note from MusaDesk itself (command received,
+    /// A standalone status note from AlyDeskAi itself (command received,
     /// still waiting on the model): immediate visible feedback so an
     /// accepted command never looks like zero reaction.
     Note(String),

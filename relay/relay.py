@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""MusaDesk remote MCP relay (dependency-free, Python 3.12 stdlib only).
+"""AlyDeskAi remote MCP relay (dependency-free, Python 3.12 stdlib only).
 
 Lets a remote MCP client that only speaks Streamable HTTP + OAuth 2.1
-(e.g. a Gemini Custom connector) reach a MusaDesk PC that cannot accept
+(e.g. a Gemini Custom connector) reach a AlyDeskAi PC that cannot accept
 inbound connections. The PC long-polls this relay outbound; the relay
 queues JSON-RPC ``tools/list`` / ``tools/call`` commands for it and
 returns the PC's answer to the MCP client.
@@ -298,23 +298,31 @@ class Config:
 
     @classmethod
     def from_env(cls) -> "Config":
-        env = os.environ
+        # ALYDESKAI_* is current; MUSADESK_* (pre-rename) still read.
+        class _Env(dict):
+            def get(self, key, default=None):
+                if key.startswith("ALYDESKAI_"):
+                    legacy = "MUSADESK_" + key[len("ALYDESKAI_"):]
+                    if legacy in os.environ and key not in os.environ:
+                        return os.environ[legacy]
+                return os.environ.get(key, default)
+        env = _Env()
         cfg = cls(
-            host=env.get("MUSADESK_RELAY_HOST", "127.0.0.1"),
-            port=int(env.get("MUSADESK_RELAY_PORT", env.get("PORT", "8080"))),
-            state_file=env.get("MUSADESK_RELAY_STATE_FILE", "relay-state.json"),
-            audit_file=env.get("MUSADESK_RELAY_AUDIT_FILE", "relay-audit.jsonl"),
-            owner_username=env.get("MUSADESK_RELAY_OWNER_USERNAME", "owner"),
-            owner_password_hash=env.get("MUSADESK_RELAY_OWNER_PASSWORD_HASH", ""),
-            owner_password_plain=env.get("MUSADESK_RELAY_OWNER_PASSWORD", ""),
-            public_url=env.get("MUSADESK_RELAY_PUBLIC_URL", "").rstrip("/"),
-            trust_proxy=env.get("MUSADESK_RELAY_TRUST_PROXY", "") == "1",
+            host=env.get("ALYDESKAI_RELAY_HOST", "127.0.0.1"),
+            port=int(env.get("ALYDESKAI_RELAY_PORT", env.get("PORT", "8080"))),
+            state_file=env.get("ALYDESKAI_RELAY_STATE_FILE", "relay-state.json"),
+            audit_file=env.get("ALYDESKAI_RELAY_AUDIT_FILE", "relay-audit.jsonl"),
+            owner_username=env.get("ALYDESKAI_RELAY_OWNER_USERNAME", "owner"),
+            owner_password_hash=env.get("ALYDESKAI_RELAY_OWNER_PASSWORD_HASH", ""),
+            owner_password_plain=env.get("ALYDESKAI_RELAY_OWNER_PASSWORD", ""),
+            public_url=env.get("ALYDESKAI_RELAY_PUBLIC_URL", "").rstrip("/"),
+            trust_proxy=env.get("ALYDESKAI_RELAY_TRUST_PROXY", "") == "1",
             trusted_proxies=tuple(
                 e.strip() for e in
-                env.get("MUSADESK_RELAY_TRUSTED_PROXIES", "").split(",")
+                env.get("ALYDESKAI_RELAY_TRUSTED_PROXIES", "").split(",")
                 if e.strip()),
-            cookie_secure=env.get("MUSADESK_RELAY_INSECURE_COOKIES", "") != "1",
-            command_timeout=float(env.get("MUSADESK_RELAY_COMMAND_TIMEOUT", "30")),
+            cookie_secure=env.get("ALYDESKAI_RELAY_INSECURE_COOKIES", "") != "1",
+            command_timeout=float(env.get("ALYDESKAI_RELAY_COMMAND_TIMEOUT", "30")),
         )
         return cfg
 
@@ -326,7 +334,7 @@ class Config:
                 ipaddress.ip_network(str(entry).strip(), strict=False)
             except ValueError:
                 raise SystemExit(
-                    "MUSADESK_RELAY_TRUSTED_PROXIES entry "
+                    "ALYDESKAI_RELAY_TRUSTED_PROXIES entry "
                     f"{entry!r} is not an IP address or CIDR range.")
         if self.max_concurrent_requests < 1:
             raise SystemExit("max_concurrent_requests must be at least 1.")
@@ -340,22 +348,22 @@ class Config:
                     for c in self.public_url)
                     or not parsed_public.hostname):
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL is malformed.")
+                    "ALYDESKAI_RELAY_PUBLIC_URL is malformed.")
             try:
                 _ = parsed_public.port
             except ValueError:
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL has an invalid port.")
+                    "ALYDESKAI_RELAY_PUBLIC_URL has an invalid port.")
             if parsed_public.scheme != "https" and not (
                     parsed_public.scheme == "http" and public_loopback):
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL must be https:// (http only for "
+                    "ALYDESKAI_RELAY_PUBLIC_URL must be https:// (http only for "
                     "a loopback development relay); tokens, pairing codes and "
                     "screenshots must never travel in plain text.")
             if (parsed_public.username or parsed_public.password
                     or parsed_public.query or parsed_public.fragment):
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL must not contain credentials, "
+                    "ALYDESKAI_RELAY_PUBLIC_URL must not contain credentials, "
                     "a query, or a fragment.")
         # Without a configured public URL the OAuth issuer / discovery /
         # WWW-Authenticate URLs would be derived from the request Host
@@ -367,20 +375,20 @@ class Config:
         if not loopback_host or self.trust_proxy:
             if not self.public_url:
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL is required when binding a "
+                    "ALYDESKAI_RELAY_PUBLIC_URL is required when binding a "
                     "non-loopback host or trusting a proxy; without it the "
                     "OAuth issuer would be derived from the attacker-"
                     "controlled Host header. Set it to the public https:// "
                     "base URL of this relay.")
             if public_loopback:
                 raise SystemExit(
-                    "MUSADESK_RELAY_PUBLIC_URL must be a non-loopback "
+                    "ALYDESKAI_RELAY_PUBLIC_URL must be a non-loopback "
                     "public URL when binding a non-loopback host or "
                     "trusting a proxy.")
         if self.owner_password_hash:
             if parse_password_hash(self.owner_password_hash) is None:
                 raise SystemExit(
-                    "MUSADESK_RELAY_OWNER_PASSWORD_HASH is malformed or "
+                    "ALYDESKAI_RELAY_OWNER_PASSWORD_HASH is malformed or "
                     "too weak; it must be pbkdf2_sha256$<iterations>$"
                     "<salt_b64>$<hash_b64> with at least "
                     f"{PBKDF2_MIN_ITERATIONS} iterations, a "
@@ -390,34 +398,34 @@ class Config:
         elif self.owner_password_plain:
             if not loopback_host or (self.public_url and not public_loopback):
                 raise SystemExit(
-                    "MUSADESK_RELAY_OWNER_PASSWORD (plain text) is refused "
+                    "ALYDESKAI_RELAY_OWNER_PASSWORD (plain text) is refused "
                     "when binding a non-loopback host or serving a public "
-                    "URL; use MUSADESK_RELAY_OWNER_PASSWORD_HASH "
+                    "URL; use ALYDESKAI_RELAY_OWNER_PASSWORD_HASH "
                     "(python3 relay.py hash-password).")
             if len(self.owner_password_plain) < 12:
                 raise SystemExit(
-                    "MUSADESK_RELAY_OWNER_PASSWORD is too short (minimum 12 "
+                    "ALYDESKAI_RELAY_OWNER_PASSWORD is too short (minimum 12 "
                     "characters, even for local development).")
-            print("WARNING: MUSADESK_RELAY_OWNER_PASSWORD is set in plain text. "
+            print("WARNING: ALYDESKAI_RELAY_OWNER_PASSWORD is set in plain text. "
                   "This is for local development only; use "
-                  "MUSADESK_RELAY_OWNER_PASSWORD_HASH in any real deployment.",
+                  "ALYDESKAI_RELAY_OWNER_PASSWORD_HASH in any real deployment.",
                   file=sys.stderr)
         else:
             raise SystemExit(
-                "Set MUSADESK_RELAY_OWNER_PASSWORD_HASH (preferred; generate "
+                "Set ALYDESKAI_RELAY_OWNER_PASSWORD_HASH (preferred; generate "
                 "with: python3 relay.py hash-password) or, for local dev "
-                "only, MUSADESK_RELAY_OWNER_PASSWORD.")
+                "only, ALYDESKAI_RELAY_OWNER_PASSWORD.")
         if not self.cookie_secure:
             # Dropping Secure outside loopback dev would let the owner
             # session cookie travel (and be planted) over plain HTTP.
             if (not loopback_host or self.trust_proxy
                     or (self.public_url and not public_loopback)):
                 raise SystemExit(
-                    "MUSADESK_RELAY_INSECURE_COOKIES=1 is refused when "
+                    "ALYDESKAI_RELAY_INSECURE_COOKIES=1 is refused when "
                     "binding a non-loopback host, trusting a proxy, or "
                     "serving a public URL; session cookies must keep the "
                     "Secure attribute there.")
-            print("WARNING: MUSADESK_RELAY_INSECURE_COOKIES=1 -- session "
+            print("WARNING: ALYDESKAI_RELAY_INSECURE_COOKIES=1 -- session "
                   "cookies will not have the Secure attribute. Local dev only.",
                   file=sys.stderr)
 
@@ -840,7 +848,7 @@ SECURITY_HEADERS = {
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "MusaDeskRelay/1.0"
+    server_version = "AlyDeskAiRelay/1.0"
     protocol_version = "HTTP/1.1"
 
     def setup(self):
@@ -1030,12 +1038,12 @@ class Handler(BaseHTTPRequestHandler):
         # sibling subdomain cannot plant/overwrite the owner session.
         # It is only usable with Secure, hence the plain name in
         # loopback insecure-cookie dev mode.
-        return ("__Host-musadesk_session" if self.cfg.cookie_secure
-                else "musadesk_session")
+        return ("__Host-alydeskai_session" if self.cfg.cookie_secure
+                else "alydeskai_session")
 
     def login_csrf_cookie_name(self) -> str:
-        return ("__Host-musadesk_login_csrf" if self.cfg.cookie_secure
-                else "musadesk_login_csrf")
+        return ("__Host-alydeskai_login_csrf" if self.cfg.cookie_secure
+                else "alydeskai_login_csrf")
 
     def cookie_header(self, name: str, value: str, max_age: int) -> str:
         parts = [f"{name}={value}", "Path=/", "HttpOnly", "SameSite=Lax",
@@ -1074,7 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
     def page(self, title: str, body: str) -> str:
         return ("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                f"<title>{html.escape(title)} - MusaDesk Relay</title>"
+                f"<title>{html.escape(title)} - AlyDeskAi Relay</title>"
                 "<style>body{font-family:system-ui,sans-serif;max-width:26rem;"
                 "margin:3rem auto;padding:0 1rem;line-height:1.5}"
                 "input,button{font:inherit;padding:.5rem;width:100%;margin:.3rem 0;"
@@ -1157,8 +1165,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- simple endpoints --------------------------------------------------
     def root(self):
-        self.send_html(200, self.page("MusaDesk Relay",
-            "<p>Remote MCP relay for a paired MusaDesk PC.</p>"
+        self.send_html(200, self.page("AlyDeskAi Relay",
+            "<p>Remote MCP relay for a paired AlyDeskAi PC.</p>"
             "<p><a href=\"/pair\">Pair a PC</a> &middot; "
             "<a href=\"/login\">Owner login</a></p>"))
 
@@ -1420,7 +1428,7 @@ class Handler(BaseHTTPRequestHandler):
                       "state", "code_challenge", "code_challenge_method"))
         body = (
             f"<p><strong>{html.escape(client['name'])}</strong> is asking to "
-            f"control your paired MusaDesk PC through this relay "
+            f"control your paired AlyDeskAi PC through this relay "
             f"(scope: {html.escape(params.get('scope') or SCOPE)}).</p>"
             f"<p class=\"err\">The name above is self-declared by whoever "
             f"registered this client -- anyone can register a client calling "
@@ -2085,8 +2093,8 @@ class Handler(BaseHTTPRequestHandler):
             reply(result={
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "musadesk-relay", "version": "1.0.0"},
-                "instructions": "Tools run on the owner's paired MusaDesk PC "
+                "serverInfo": {"name": "alydeskai-relay", "version": "1.0.0"},
+                "instructions": "Tools run on the owner's paired AlyDeskAi PC "
                                 "via this relay. Observe before acting; "
                                 "screenshots are capped at 1280x800."})
             return
@@ -2219,7 +2227,7 @@ def main(argv: list[str]) -> int:
         if password != getpass.getpass("Repeat password: "):
             print("Passwords do not match.", file=sys.stderr)
             return 1
-        print("MUSADESK_RELAY_OWNER_PASSWORD_HASH=" + hash_password(password))
+        print("ALYDESKAI_RELAY_OWNER_PASSWORD_HASH=" + hash_password(password))
         return 0
     if command == "gen-secret":
         print(secrets.token_urlsafe(36))
@@ -2230,10 +2238,10 @@ def main(argv: list[str]) -> int:
     config = Config.from_env()
     config.check_owner_config()
     server = make_server(config)
-    print(f"MusaDesk relay listening on {config.host}:{config.port} "
+    print(f"AlyDeskAi relay listening on {config.host}:{config.port} "
           f"(state: {config.state_file}, audit: {config.audit_file})")
     if not config.public_url:
-        print("Note: MUSADESK_RELAY_PUBLIC_URL is not set (loopback dev "
+        print("Note: ALYDESKAI_RELAY_PUBLIC_URL is not set (loopback dev "
               "only); issuer/discovery URLs use the loopback address.")
     try:
         server.serve_forever()

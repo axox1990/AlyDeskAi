@@ -6,8 +6,7 @@ use std::{
     time::Duration,
 };
 
-use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
-use musadesk::{
+use alydeskai::{
     audio::{AudioBackend, AudioError, Pcm},
     control::*,
     desktop::{
@@ -21,6 +20,7 @@ use musadesk::{
     overlay::{OverlayEvent, OverlayShape, PillState},
     ui_copy::ERR_DRIFT_CANCELLED,
 };
+use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout};
 
@@ -189,25 +189,16 @@ async fn native_focus_and_paste_bypass_motor_and_use_the_source_observation() {
         .unwrap();
     assert!(matches!(result, ResultMsg::Verified(_)));
     let id = control.status().await.unwrap().observation_id.unwrap();
-    // Paste is always held for owner review: nothing is applied until the
-    // owner confirms via the status review_id.
-    let proposed = submit(&control, semantic("clipboard_paste", "hello"))
-        .await
-        .unwrap();
-    assert!(matches!(proposed, ResultMsg::Nack { .. }));
-    assert!(io.applied.lock().unwrap().is_empty());
-    let waiting = control.status().await.unwrap();
-    assert_eq!(waiting.state, SessionState::Reviewing);
-    let result = control
-        .confirm_review(waiting.review_id.unwrap())
+    // Local owner commands execute directly (2026-12-19 safety model):
+    // a benign paste is not held for review and applies against the
+    // source observation.
+    let result = submit(&control, semantic("clipboard_paste", "hello"))
         .await
         .unwrap();
     assert!(matches!(result, ResultMsg::Verified(_)));
-    // Confirmation re-captures first, so the paste applies against that
-    // fresh source observation, not the pre-review frame.
     assert_eq!(
         *io.applied.lock().unwrap(),
-        [(id + 1, Primitive::Text("hello".into()))]
+        [(id, Primitive::Text("hello".into()))]
     );
     let trace = io.trace.lock().unwrap();
     assert!(!trace.contains(&"motor"));
@@ -697,7 +688,7 @@ async fn destructive_intents_labels_shell_commands_and_chords_all_gate_before_mo
         Update::Ready(Action::Text("dd if=example of=target".into())),
         Update::Ready(Action::Text("chmod 777 file".into())),
         Update::Ready(Action::Key {
-            chord: vec!["CTRL".into(), "Backspace".into()],
+            chord: vec!["Delete".into()],
         }),
         Update::Ready(Action::Click {
             target: Target::Query("Send email".into()),
@@ -1037,8 +1028,9 @@ async fn fourth_brain_click_or_text_is_blocked_and_a_different_action_can_execut
         })
     });
     let texts = ["repeat"; 4].map(|text| Update::Ready(Action::Text(text.into())));
-    // Point clicks are held for owner review each time; plain text is not.
-    for (reviewed, [first, second, third, fourth]) in [(true, clicks), (false, texts)] {
+    // Local point clicks and plain text both execute directly; the
+    // repeat guard still blocks the fourth identical action.
+    for (reviewed, [first, second, third, fourth]) in [(false, clicks), (false, texts)] {
         let io = Arc::new(Harness::default());
         let control = io.start().await;
         control.command("repeat".into()).await.unwrap();
@@ -2017,17 +2009,16 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
             delta: -3,
         },
     ] {
-        // Point click/drag are held for owner review; move/scroll are not.
+        // Local point click/drag execute directly, like move/scroll.
         submit_confirmed(&control, Update::Ready(action)).await;
     }
-    // Reviewed actions apply against the confirmation re-capture, and
-    // verified actions advance the frame again for the next one.
+    // Verified actions advance the frame for the next one.
     assert_eq!(
         *io.applied.lock().unwrap(),
         [
             (1, Primitive::Move { point: p }),
             (
-                2,
+                1,
                 Primitive::Click {
                     point: q,
                     button: MouseButton::Right,
@@ -2035,7 +2026,7 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
                 }
             ),
             (
-                4,
+                2,
                 Primitive::Drag {
                     from: p,
                     to: q,
@@ -2043,7 +2034,7 @@ async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details(
                 }
             ),
             (
-                5,
+                3,
                 Primitive::Scroll {
                     target: p,
                     delta: -3
@@ -2159,12 +2150,12 @@ async fn post_action_capture_failure_invalidates_the_old_frame_without_repeating
     let control = io.start().await;
     control.observe(CaptureRequest::default()).await.unwrap();
     let old = envelope(&control.status().await.unwrap());
-    // Paste is held for owner review; arm the capture failure to trip
-    // only once the confirmed paste has applied, so the confirmation
-    // re-capture still succeeds and the post-action capture is the one
-    // that fails.
+    // A shell-shaped paste is held for one-tap owner confirmation; arm
+    // the capture failure to trip only once the confirmed paste has
+    // applied, so the confirmation re-capture still succeeds and the
+    // post-action capture is the one that fails.
     let proposed = control
-        .submit(old.clone(), semantic("clipboard_paste", "once"))
+        .submit(old.clone(), semantic("clipboard_paste", "rm -rf once"))
         .await
         .unwrap();
     assert!(matches!(proposed, ResultMsg::Nack { .. }));
@@ -2272,7 +2263,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
         cancellation_token: tokio_util::sync::CancellationToken::new(),
     };
     let cancel = expired.cancellation_token.clone();
-    let pass = musadesk::models::speech::build(
+    let pass = alydeskai::models::speech::build(
         &ProfileConfig {
             adapter: "passthrough".into(),
             model: None,
@@ -2290,7 +2281,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
     tx.unbounded_send(vec![7, 8]).unwrap();
     assert_eq!(
         futures::TryStreamExt::try_next(&mut stream).await.unwrap(),
-        Some(musadesk::models::SpeechEvent::Audio(vec![7, 8]))
+        Some(alydeskai::models::SpeechEvent::Audio(vec![7, 8]))
     );
     cancel.cancel();
     assert!(matches!(
@@ -2302,12 +2293,12 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
         io: Arc<Harness>,
         deadlines: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
-    impl musadesk::models::Speech for SpeechDeadlineRecorder {
+    impl alydeskai::models::Speech for SpeechDeadlineRecorder {
         fn open(
             &self,
             ctx: Ctx,
-            input: musadesk::models::Input<Pcm>,
-        ) -> musadesk::models::Output<musadesk::models::SpeechEvent> {
+            input: alydeskai::models::Input<Pcm>,
+        ) -> alydeskai::models::Output<alydeskai::models::SpeechEvent> {
             self.deadlines.lock().unwrap().push(ctx.deadline);
             self.io.open(ctx, input)
         }
@@ -2347,12 +2338,12 @@ async fn brain_error_during_local_review_reports_error_without_cancelling_review
     struct FailBrain {
         tx: Arc<std::sync::Mutex<Option<BrainFeed>>>,
     }
-    impl musadesk::models::Brain for FailBrain {
+    impl alydeskai::models::Brain for FailBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            _input: musadesk::models::Input<BrainInput>,
-        ) -> musadesk::models::Output<BrainEvent> {
+            _input: alydeskai::models::Input<BrainInput>,
+        ) -> alydeskai::models::Output<BrainEvent> {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             *self.tx.lock().unwrap() = Some(tx);
             Box::pin(rx)
@@ -2556,12 +2547,12 @@ async fn brain_eof_during_playback_preserves_active_microphone_recognizer() {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drop_first: Arc<tokio::sync::Notify>,
     }
-    impl musadesk::models::Brain for ClosingBrain {
+    impl alydeskai::models::Brain for ClosingBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            mut input: musadesk::models::Input<BrainInput>,
-        ) -> musadesk::models::Output<BrainEvent> {
+            mut input: alydeskai::models::Input<BrainInput>,
+        ) -> alydeskai::models::Output<BrainEvent> {
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
             let drop_first = self.drop_first.clone();
             if call == 0 {
@@ -2753,7 +2744,7 @@ impl GatedDuplex {
     }
 }
 
-impl musadesk::models::Brain for GatedDuplex {
+impl alydeskai::models::Brain for GatedDuplex {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         self.opens.fetch_add(1, Ordering::Relaxed);
         *self.input.lock().unwrap() = Some(input);
@@ -3851,7 +3842,7 @@ struct WakingBrain {
     cancel: Arc<std::sync::Mutex<Option<Envelope>>>,
 }
 
-impl musadesk::models::Brain for WakingBrain {
+impl alydeskai::models::Brain for WakingBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         *self.input.lock().unwrap() = Some(input);
         let mut rx = self.events.stream();
@@ -3997,7 +3988,7 @@ struct CoopBrain {
     budget_exhausted: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl musadesk::models::Brain for CoopBrain {
+impl alydeskai::models::Brain for CoopBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         use futures::{FutureExt as _, stream};
         use std::task::Poll;
@@ -4501,10 +4492,10 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
 async fn voice_tab_switch_from_listening_retires_generation() {
     struct NextTabSpeech;
 
-    impl musadesk::models::Speech for NextTabSpeech {
-        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<musadesk::models::SpeechEvent> {
+    impl alydeskai::models::Speech for NextTabSpeech {
+        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<alydeskai::models::SpeechEvent> {
             input
-                .map(|_| Ok(musadesk::models::SpeechEvent::Final("next tab".into())))
+                .map(|_| Ok(alydeskai::models::SpeechEvent::Final("next tab".into())))
                 .boxed()
         }
     }

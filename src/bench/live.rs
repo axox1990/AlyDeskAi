@@ -2,7 +2,7 @@
 //! Only grounding rows are meaningful here. Native capture has its own CLI benchmark.
 use std::{env, fs, path::PathBuf};
 
-use musadesk::{
+use alydeskai::{
     bench::{self, BenchOptions, GroundingCase},
     desktop::{FakeDesktop, MonitorInfo, NormPoint, Rect},
     models::routing::{ProfileConfig, RoutingConfig, build_models},

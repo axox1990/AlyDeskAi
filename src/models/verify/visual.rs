@@ -35,7 +35,7 @@ impl Visual {
             || self.scope.observation_blocked(&check.after).is_some()
         {
             return Ok(Verdict::Uncertain {
-                reason: "Screenshot withheld by MusaDesk scope policy: blocked app active".into(),
+                reason: "Screenshot withheld by AlyDeskAi scope policy: blocked app active".into(),
             });
         }
         if matches!(self.policy, Policy::OsThenVlx) || self.roi.is_some() {

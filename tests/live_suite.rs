@@ -4,8 +4,7 @@ mod grounder;
 
 use std::{process::Command, time::Duration};
 
-use futures::{StreamExt, TryStreamExt, stream};
-use musadesk::{
+use alydeskai::{
     control::{Action, ResultMsg, Timings, Update},
     desktop::Receipt,
     models::{
@@ -13,6 +12,7 @@ use musadesk::{
         routing::{RoutingConfig, build_models},
     },
 };
+use futures::{StreamExt, TryStreamExt, stream};
 use tokio::time::Instant;
 
 fn context() -> Ctx {

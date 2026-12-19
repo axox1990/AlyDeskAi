@@ -40,6 +40,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "alydeskai"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "cc",
+ "clap",
+ "core-graphics",
+ "cosmic-text",
+ "cpal",
+ "csv",
+ "foreign-types",
+ "futures",
+ "image",
+ "libc",
+ "reqwest",
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny-skia",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "windows-sys 0.61.2",
+ "x11rb",
+ "xxhash-rust",
+ "zbus",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1249,45 +1288,6 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "musadesk"
-version = "0.3.0"
-dependencies = [
- "base64 0.22.1",
- "cc",
- "clap",
- "core-graphics",
- "cosmic-text",
- "cpal",
- "csv",
- "foreign-types",
- "futures",
- "image",
- "libc",
- "reqwest",
- "rmp-serde",
- "serde",
- "serde_bytes",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tiny-skia",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "toml",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "wayland-client",
- "wayland-protocols",
- "windows-sys 0.61.2",
- "x11rb",
- "xxhash-rust",
- "zbus",
 ]
 
 [[package]]

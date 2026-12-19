@@ -1,27 +1,28 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# MusaDesk has no published releases yet, and this installer must never
+# AlyDeskAi has no published releases yet, and this installer must never
 # silently fetch the upstream DeskDive binary (security audit H7).
 # Until fork releases exist, build from this fork:
 #   cargo build --release --locked
-#   .\target\release\musadesk.exe doctor
-# Once MusaDesk releases exist, point MUSADESK_BASE_URL at the HTTPS base
-# URL of a MusaDesk release you trust, e.g.
-#   $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
-if (-not $env:MUSADESK_BASE_URL) {
-    throw 'MUSADESK_BASE_URL is not set. MusaDesk has no published releases yet; build from this fork with: cargo build --release --locked'
+#   .\target\release\alydeskai.exe doctor
+# Once AlyDeskAi releases exist, point ALYDESKAI_BASE_URL at the HTTPS base
+# URL of a AlyDeskAi release you trust, e.g.
+#   $env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+if (-not $env:ALYDESKAI_BASE_URL -and $env:MUSADESK_BASE_URL) { $env:ALYDESKAI_BASE_URL = $env:MUSADESK_BASE_URL }
+if (-not $env:ALYDESKAI_BASE_URL) {
+    throw 'ALYDESKAI_BASE_URL is not set. AlyDeskAi has no published releases yet; build from this fork with: cargo build --release --locked'
 }
-$base = $env:MUSADESK_BASE_URL.TrimEnd('/')
+$base = $env:ALYDESKAI_BASE_URL.TrimEnd('/')
 if ($base -notmatch '^https://') {
-    throw "MUSADESK_BASE_URL must be an https:// URL (got a non-HTTPS base URL); refusing to download over plaintext."
+    throw "ALYDESKAI_BASE_URL must be an https:// URL (got a non-HTTPS base URL); refusing to download over plaintext."
 }
-$bin = if ($env:MUSADESK_INSTALL_DIR) {
-    $env:MUSADESK_INSTALL_DIR
+$bin = if ($env:ALYDESKAI_INSTALL_DIR) {
+    $env:ALYDESKAI_INSTALL_DIR
 } else {
-    Join-Path $env:LOCALAPPDATA 'MusaDesk\bin'
+    Join-Path $env:LOCALAPPDATA 'AlyDeskAi\bin'
 }
-$asset = 'musadesk-x86_64-pc-windows-msvc.zip'
+$asset = 'alydeskai-x86_64-pc-windows-msvc.zip'
 $bin = [IO.Directory]::CreateDirectory($bin).FullName
 $stage = [IO.Directory]::CreateDirectory((Join-Path $bin ([IO.Path]::GetRandomFileName()))).FullName
 try {
@@ -40,11 +41,11 @@ try {
 
     $unpacked = Join-Path $stage 'unpacked'
     Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
-    $files = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'musadesk.exe')
+    $files = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'alydeskai.exe')
     if ($files.Count -ne 1 -or $files[0].Length -eq 0) {
-        throw "Expected one musadesk.exe in $asset."
+        throw "Expected one alydeskai.exe in $asset."
     }
-    $destination = Join-Path $bin 'musadesk.exe'
+    $destination = Join-Path $bin 'alydeskai.exe'
     if ([IO.File]::Exists($destination)) {
         [IO.File]::Replace($files[0].FullName, $destination, (Join-Path $stage 'previous.exe'))
     } else {
@@ -59,4 +60,4 @@ if (($userPath -split ';') -notcontains $bin) {
     Write-Warning 'The install directory is not on your user PATH. For this session, run:'
     Write-Output ('$env:Path = ''' + $bin.Replace("'", "''") + ';'' + $env:Path')
 }
-Write-Output 'Next step: musadesk doctor'
+Write-Output 'Next step: alydeskai doctor'

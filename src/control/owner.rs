@@ -783,6 +783,7 @@ impl Owner {
             overlay: self.overlay.clone(),
             capture_request: self.capture_request.clone(),
             last: self.last.clone(),
+            owner_approved: false,
         }
     }
 
@@ -852,6 +853,10 @@ impl Owner {
     /// observation plus recently typed text (stale typing is not context for
     /// a later, unrelated Enter).
     fn gate_context(&self) -> gate::Context<'_> {
+        self.gate_context_for(false)
+    }
+
+    fn gate_context_for(&self, remote: bool) -> gate::Context<'_> {
         const TYPED_CONTEXT_WINDOW: Duration = Duration::from_secs(120);
         gate::Context {
             active_window: self.last.as_ref().and_then(|o| o.active_window.as_ref()),
@@ -860,6 +865,13 @@ impl Owner {
                 .filter(|at| at.elapsed() <= TYPED_CONTEXT_WINDOW)
                 .filter(|_| !self.typed_buffer.is_empty())
                 .map(|_| self.typed_buffer.as_str()),
+            // Local owner commands execute directly (irreversible ones
+            // confirmed once); relay-origin stays strict + confirm-all.
+            origin: if remote {
+                gate::Origin::Remote
+            } else {
+                gate::Origin::LocalOwner
+            },
         }
     }
 
@@ -951,7 +963,7 @@ impl Owner {
             &update,
             self.status.next_seq - 1,
             review_timeout,
-            self.gate_context(),
+            self.gate_context_for(remote),
         );
         // Relay origin: EVERY action/overlay change is confirmed by the
         // owner, not only gate-classified destructive ones. A compromised
@@ -1025,10 +1037,10 @@ impl Owner {
             return;
         }
         self.note_typed(&update);
-        self.execute(update, reply);
+        self.execute(update, reply, false);
     }
 
-    fn execute(&mut self, update: Update, reply: Destination) {
+    fn execute(&mut self, update: Update, reply: Destination, owner_approved: bool) {
         let entering = self.status.state != Running;
         self.status.state = Running;
         if let Some(changes) = canvas::changes(&update) {
@@ -1036,6 +1048,7 @@ impl Owner {
             return;
         }
         let mut work = self.work();
+        work.owner_approved = owner_approved;
         let instant = self.instant_turn;
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
@@ -1136,7 +1149,7 @@ fn pause_note_ar(state: SessionState, reason: &str) -> String {
         _ => "حصل إيقاف مقصود",
     };
     if state == Terminated {
-        format!("⛔ الجلسة انتهت: {why}. اقفل اللوحة وشغّل موسى من جديد عشان تبدأ جلسة جديدة.")
+        format!("⛔ الجلسة انتهت: {why}. اقفل اللوحة وشغّل AlyDeskAi من جديد عشان تبدأ جلسة جديدة.")
     } else {
         format!(
             "⏸ وقفت: {why}. دوس ▶ استئناف أو اكتب أمر جديد عشان أكمل —              استخدامك العادي للجهاز (كيبورد وماوس وإكسل) مش هيوقفني تاني."

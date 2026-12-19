@@ -1,8 +1,8 @@
-# MusaDesk relay + Caddy (automatic HTTPS). One-command deployment:
+# AlyDeskAi relay + Caddy (automatic HTTPS). One-command deployment:
 #   cp .env.example .env   # set RELAY_DOMAIN + password hash (see README)
 #   docker compose up -d
 # The relay itself is never published on a host port; only Caddy faces
-# the internet. State persists in the musadesk-relay-data volume.
+# the internet. State persists in the alydeskai-relay-data volume.
 services:
   relay:
     build: .
@@ -10,19 +10,19 @@ services:
     environment:
       # Inside the container network the relay must listen on all
       # interfaces for Caddy to reach it; compose does not publish it.
-      MUSADESK_RELAY_HOST: "0.0.0.0"
-      MUSADESK_RELAY_PORT: "8080"
-      MUSADESK_RELAY_OWNER_PASSWORD_HASH: "${MUSADESK_RELAY_OWNER_PASSWORD_HASH:?set via python3 relay.py hash-password}"
-      MUSADESK_RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?set RELAY_DOMAIN}"
-      MUSADESK_RELAY_TRUST_PROXY: "1"
+      ALYDESKAI_RELAY_HOST: "0.0.0.0"
+      ALYDESKAI_RELAY_PORT: "8080"
+      ALYDESKAI_RELAY_OWNER_PASSWORD_HASH: "${ALYDESKAI_RELAY_OWNER_PASSWORD_HASH:?set via python3 relay.py hash-password}"
+      ALYDESKAI_RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?set RELAY_DOMAIN}"
+      ALYDESKAI_RELAY_TRUST_PROXY: "1"
       # Forwarded headers are honoured only from loopback or this list.
       # Caddy reaches the relay from the compose network below, so trust
       # exactly that pinned subnet (only relay + Caddy live there); a
       # directly-connected client can no longer spoof X-Forwarded-For
       # past the rate limits. Keep in sync with the network subnet.
-      MUSADESK_RELAY_TRUSTED_PROXIES: "172.30.99.0/24"
+      ALYDESKAI_RELAY_TRUSTED_PROXIES: "172.30.99.0/24"
     volumes:
-      - musadesk-relay-data:/data
+      - alydeskai-relay-data:/data
     expose:
       - "8080"
 
@@ -42,11 +42,11 @@ services:
       - relay
 
 volumes:
-  musadesk-relay-data:
+  alydeskai-relay-data:
   caddy-data:
   caddy-config:
 
-# Pinned subnet so MUSADESK_RELAY_TRUSTED_PROXIES above can name exactly
+# Pinned subnet so ALYDESKAI_RELAY_TRUSTED_PROXIES above can name exactly
 # the network Caddy connects from. If 172.30.99.0/24 collides with your
 # LAN/VPN, change both places together.
 networks:

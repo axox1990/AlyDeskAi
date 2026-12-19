@@ -13,7 +13,16 @@ use std::fmt;
 use crate::control::{ControlHandle, SessionState};
 
 #[cfg(windows)]
+mod settings;
+#[cfg(windows)]
 mod windows;
+
+/// First-run API-key setup (blocking). Windows only; elsewhere keys
+/// come from the environment / env file as before.
+pub fn run_first_run_setup() {
+    #[cfg(windows)]
+    settings::run_blocking();
+}
 
 /// How the GUI should present voice input.
 #[derive(Clone, Debug, Default)]
@@ -50,7 +59,7 @@ pub async fn run_gui(control: ControlHandle, options: GuiOptions) -> Result<(), 
     {
         let _ = (control, options);
         Err(GuiError(
-            "The floating GUI is Windows-only for now; use `musadesk run` on this platform."
+            "The floating GUI is Windows-only for now; use `alydeskai run` on this platform."
                 .to_string(),
         ))
     }
@@ -82,7 +91,7 @@ pub(crate) fn title_line(state: SessionState, voice_available: bool) -> String {
     if state == SessionState::Listening && voice_available {
         "🎙 الصوت شغال — اتكلم".to_string()
     } else {
-        format!("موسى — {}", status_label(state))
+        format!("AlyDeskAi — {}", status_label(state))
     }
 }
 
@@ -106,7 +115,7 @@ pub(crate) fn status_rgb(state: SessionState) -> (u8, u8, u8) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>) -> String {
     let mut text = String::from(
-        "أهلاً بيك 👋 أنا موسى.\n\
+        "أهلاً بيك 👋 أنا AlyDeskAi.\n\
          مرّر الماوس فوق الفقاعة أو دوس عليها عشان تفتح اللوحة، واسحبها عشان تحركها من مكانها.\n\
          اكتب أمرك تحت ودوس إرسال (أو Enter) وأنا هنفذه على الجهاز.\n",
     );
@@ -127,7 +136,7 @@ pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>
     ));
     text.push_str(
         "⏹ إيقاف بيوقفني فورًا ويسيبك إنت المتحكم، و▶ استئناف بيرجعني أكمل. استخدامك العادي (كيبورد وماوس وإكسل) عمره ما هيوقفني وأنا شغال؛ الإيقاف المقصود بس هو زر إيقاف أو Escape مرتين.\n\
-         أي خطوة حساسة هتظهر هنا وتستنى تأكيدك قبل ما تتنفذ.\n\
+         أوامرك من هنا بتتنفذ على طول؛ الخطوات اللي ما بتتراجعش بس (حذف/إرسال/دفع/شيل/بنوك) هتستنى تأكيدك بضغطة واحدة. مفاتيح API من ⚙ الإعدادات فوق.\n\
          تنبيه: أوامرك ولقطات الشاشة بتتبعت للنموذج المختار (Gemini) عشان ينفذ، \
          والتطبيقات المحظورة (الترمينال والبنوك ومدير كلمات السر) لقطاتها محجوبة.\n",
     );
@@ -137,7 +146,7 @@ pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>
 /// Builds the conversation transcript and hands back the exact chunk to
 /// append to the EDIT control for each event, so the GUI never has to
 /// rewrite (and flicker) the whole text. A streaming reply is prefixed
-/// with `موسى: ` once per turn.
+/// with `AlyDeskAi: ` once per turn.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Transcript {
     text: String,
@@ -215,7 +224,7 @@ impl Transcript {
         } else {
             self.reply_open = true;
             self.user_open = false;
-            format!("{}موسى: {delta}", self.line_start())
+            format!("{}AlyDeskAi: {delta}", self.line_start())
         };
         self.commit(chunk)
     }
@@ -442,8 +451,11 @@ mod tests {
             title_line(SessionState::Listening, true),
             "🎙 الصوت شغال — اتكلم"
         );
-        assert_eq!(title_line(SessionState::Listening, false), "موسى — بيسمعك");
-        assert_eq!(title_line(SessionState::Ready, true), "موسى — جاهز");
+        assert_eq!(
+            title_line(SessionState::Listening, false),
+            "AlyDeskAi — بيسمعك"
+        );
+        assert_eq!(title_line(SessionState::Ready, true), "AlyDeskAi — جاهز");
     }
 
     #[test]
@@ -454,7 +466,7 @@ mod tests {
         assert!(with_voice.contains("تأكيدك"));
         assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار (Gemini)"));
         assert!(with_voice.contains("الترمينال والبنوك ومدير كلمات السر"));
-        assert!(with_voice.contains("musadesk.log"), "{with_voice}");
+        assert!(with_voice.contains("alydeskai.log"), "{with_voice}");
 
         let without_voice = welcome_text(Some("مفتاح GEMINI_API_KEY مش موجود"), None);
         assert!(without_voice.contains("الصوت مش متاح دلوقتي: مفتاح GEMINI_API_KEY مش موجود"));
@@ -467,30 +479,30 @@ mod tests {
     fn transcript_prefixes_each_reply_turn_once() {
         let mut t = Transcript::new(String::new());
         assert_eq!(t.user("افتح الإكسل"), "إنت: افتح الإكسل\n");
-        assert_eq!(t.reply_delta("تمام، "), "موسى: تمام، ");
+        assert_eq!(t.reply_delta("تمام، "), "AlyDeskAi: تمام، ");
         assert_eq!(t.reply_delta("فتحته."), "فتحته.");
         assert_eq!(t.end_reply(), "\n");
         assert_eq!(t.end_reply(), "");
         // Next turn gets its own prefix.
-        assert_eq!(t.reply_delta("حاجة تانية؟"), "موسى: حاجة تانية؟");
+        assert_eq!(t.reply_delta("حاجة تانية؟"), "AlyDeskAi: حاجة تانية؟");
         assert_eq!(
             t.text(),
-            "إنت: افتح الإكسل\nموسى: تمام، فتحته.\nموسى: حاجة تانية؟"
+            "إنت: افتح الإكسل\nAlyDeskAi: تمام، فتحته.\nAlyDeskAi: حاجة تانية؟"
         );
     }
 
     #[test]
     fn transcript_notes_and_errors_break_the_reply() {
         let mut t = Transcript::new("أهلاً\n".to_string());
-        assert_eq!(t.reply_delta("بشتغل"), "موسى: بشتغل");
+        assert_eq!(t.reply_delta("بشتغل"), "AlyDeskAi: بشتغل");
         assert_eq!(t.error("حصلت مشكلة"), "\n⚠ حصلت مشكلة\n");
         assert_eq!(t.note("ملحوظة"), "ملحوظة\n");
         // A user line mid-reply starts cleanly on its own line.
-        assert_eq!(t.reply_delta("لسه"), "موسى: لسه");
+        assert_eq!(t.reply_delta("لسه"), "AlyDeskAi: لسه");
         assert_eq!(t.user("وقف"), "\nإنت: وقف\n");
         assert_eq!(
             t.text(),
-            "أهلاً\nموسى: بشتغل\n⚠ حصلت مشكلة\nملحوظة\nموسى: لسه\nإنت: وقف\n"
+            "أهلاً\nAlyDeskAi: بشتغل\n⚠ حصلت مشكلة\nملحوظة\nAlyDeskAi: لسه\nإنت: وقف\n"
         );
     }
 

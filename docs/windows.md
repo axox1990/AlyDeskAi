@@ -1,27 +1,27 @@
 # Windows Setup
 
-MusaDesk's primary target is Windows 11 (x86_64). It is a single console
-binary (`musadesk.exe`); there is no installer wizard and no background
+AlyDeskAi's primary target is Windows 11 (x86_64). It is a single console
+binary (`alydeskai.exe`); there is no installer wizard and no background
 service, autostart, or administrator requirement.
 
 ## Install
 
-No published MusaDesk releases exist yet, so build from source or use a
+No published AlyDeskAi releases exist yet, so build from source or use a
 release archive you trust:
 
 ```powershell
 git clone https://github.com/axox1990/MusaDesk.git
-cd MusaDesk
+cd AlyDeskAi
 cargo build --release --locked
-.\target\release\musadesk.exe doctor
+.\target\release\alydeskai.exe doctor
 ```
 
-Once releases exist, `scripts/install.ps1` installs from a MusaDesk release
+Once releases exist, `scripts/install.ps1` installs from a AlyDeskAi release
 base URL with SHA256 verification (it refuses plaintext HTTP and never
 fetches the upstream DeskDive binary):
 
 ```powershell
-$env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
 .\scripts\install.ps1
 ```
 
@@ -30,10 +30,10 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
 - **SmartScreen**: the binary is unsigned, so Windows may warn on first
   launch. Verify `SHA256SUMS` from the release, then choose
   "More info" → "Run anyway" only if the hash matches.
-- **No admin needed**: run as your normal user. MusaDesk cannot (and
+- **No admin needed**: run as your normal user. AlyDeskAi cannot (and
   should not) control windows running elevated; UAC prompts and the secure
   desktop are out of reach by design.
-- **Doctor first**: `musadesk doctor` checks capture, input injection,
+- **Doctor first**: `alydeskai doctor` checks capture, input injection,
   monitor geometry/DPI, HUD scale, blocked apps/domains, and prints a data
   disclosure (what leaves this machine and to which host) before any model
   sees a screenshot.
@@ -41,10 +41,10 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
 
   ```powershell
   $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
-  .\musadesk.exe run --text-only --prompt "Describe the active window."
+  .\alydeskai.exe run --text-only --prompt "Describe the active window."
   ```
 
-  Or keep keys in `~/.config/musadesk/env` with restricted ACLs. Keys are
+  Or keep keys in `~/.config/alydeskai/env` with restricted ACLs. Keys are
   only sent to the provider's canonical host (or loopback) unless you
   explicitly allow a custom endpoint.
 
@@ -62,7 +62,7 @@ $env:MUSADESK_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download
   click dwell, and adaptive text batching. Windows 11 Notepad is detected
   and kept on the slower per-character path that it handles reliably.
 - **Arabic text**: use the floating GUI (double-click the exe, or
-  `musadesk gui`) — replies render inside it with correct Arabic RTL/bidi
+  `alydeskai gui`) — replies render inside it with correct Arabic RTL/bidi
   shaping. Legacy PowerShell 5.1 / conhost lacks bidi shaping, so Arabic
   can render reversed there; that is a console limitation, not an encoding
   bug. The bubble expands on hover/click and collapses when the mouse

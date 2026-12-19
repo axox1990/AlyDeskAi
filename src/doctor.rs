@@ -7,10 +7,9 @@ use std::{
     time::Duration,
 };
 
-use futures::{FutureExt, StreamExt};
 #[cfg(target_os = "linux")]
-use musadesk::desktop::DesktopBackend;
-use musadesk::{
+use alydeskai::desktop::DesktopBackend;
+use alydeskai::{
     desktop::CaptureRequest,
     models::{
         ModelError,
@@ -18,6 +17,7 @@ use musadesk::{
     },
     overlay::{self, PillState, Scene},
 };
+use futures::{FutureExt, StreamExt};
 use serde::Serialize;
 use tokio::{process::Command, time::timeout};
 use url::Url;
@@ -60,7 +60,7 @@ impl Report {
             }
             let status = if next.is_empty() { "ok" } else { "issues" };
             if next.is_empty() {
-                next.push("musadesk run --text-only");
+                next.push("alydeskai run --text-only");
             }
             serde_json::to_writer(
                 &mut out,
@@ -70,7 +70,7 @@ impl Report {
             )?;
             return writeln!(out);
         }
-        writeln!(out, "MusaDesk diagnostics")?;
+        writeln!(out, "AlyDeskAi diagnostics")?;
         for check in &self.0 {
             let status = if check.ok { "ok" } else { "missing" };
             writeln!(out, "[{status}] {} {}", check.name, check.detail)?;
@@ -125,9 +125,9 @@ async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
 }
 
 #[cfg(target_os = "linux")]
-const DISPLAY_FIX: &str = "xvfb-run -a musadesk doctor";
+const DISPLAY_FIX: &str = "xvfb-run -a alydeskai doctor";
 #[cfg(not(target_os = "linux"))]
-const DISPLAY_FIX: &str = "musadesk run --headless --text-only";
+const DISPLAY_FIX: &str = "alydeskai run --headless --text-only";
 
 #[cfg(target_os = "linux")]
 fn extensions(report: &mut Report) {
@@ -166,12 +166,12 @@ fn extensions(report: &mut Report) {
 /// reports the parts that exist and says plainly which do not.
 #[cfg(target_os = "linux")]
 async fn wayland_display(report: &mut Report) -> Result<(), super::Error> {
-    use musadesk::session::Session;
+    use alydeskai::session::Session;
     #[cfg(feature = "wayland")]
     {
-        use musadesk::desktop::wayland::CaptureTool;
+        use alydeskai::desktop::wayland::CaptureTool;
         if CaptureTool::detect() == CaptureTool::KWin {
-            let registration = musadesk::desktop::kwin::inspect_current();
+            let registration = alydeskai::desktop::kwin::inspect_current();
             report.check(
                 "KWin desktop entry",
                 registration.ok,
@@ -181,7 +181,7 @@ async fn wayland_display(report: &mut Report) -> Result<(), super::Error> {
         }
     }
     let fix = "install a Wayland capture tool (grim on wlroots, or spectacle on KDE Plasma); on KDE run deskdive register";
-    let desktop = match musadesk::desktop::desktop_for(Session::Wayland) {
+    let desktop = match alydeskai::desktop::desktop_for(Session::Wayland) {
         Ok(desktop) => desktop,
         Err(e) => {
             report.check("Wayland capture", false, e.to_string(), fix);
@@ -226,7 +226,7 @@ async fn wayland_display(report: &mut Report) -> Result<(), super::Error> {
 async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), super::Error> {
     #[cfg(target_os = "linux")]
     let desktop = {
-        use musadesk::session::{self, Outcome, Session};
+        use alydeskai::session::{self, Outcome, Session};
         match session::resolve() {
             Outcome::Headless => {
                 report.check(
@@ -246,7 +246,7 @@ async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), su
                     "Display session",
                     false,
                     reason,
-                    "musadesk doctor --session wayland (or --session x11)",
+                    "alydeskai doctor --session wayland (or --session x11)",
                 );
                 return Ok(());
             }
@@ -288,13 +288,13 @@ async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), su
             );
             return Ok(());
         }
-        let desktop = musadesk::desktop::X11Desktop::new()?;
+        let desktop = alydeskai::desktop::X11Desktop::new()?;
         report.check("DISPLAY", true, display, "");
         extensions(report);
         desktop
     };
     #[cfg(not(target_os = "linux"))]
-    let desktop = musadesk::desktop::platform_desktop()?;
+    let desktop = alydeskai::desktop::platform_desktop()?;
     let caps = desktop.capabilities();
     let monitoring = caps.physical_input_monitoring
         && !matches!(
@@ -393,7 +393,7 @@ async fn display(report: &mut Report, hud: overlay::HudOptions) -> Result<(), su
 fn key_fix(key: &str) -> String {
     if cfg!(windows) {
         format!(
-            "$env:{key} = [System.Net.NetworkCredential]::new('', (Read-Host '{key}' -AsSecureString)).Password"
+            "Open AlyDeskAi Settings (gear in the bubble) and save {key} there, or set it for this session: $env:{key} = [System.Net.NetworkCredential]::new('', (Read-Host '{key}' -AsSecureString)).Password"
         )
     } else {
         format!("read -rs -p '{key} ' {key} && export {key}")
@@ -416,7 +416,13 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
         ),
         "",
     );
-    let mut keys = BTreeSet::from(["DEEPSEEK_API_KEY", "GEMINI_API_KEY"]);
+    let mut keys = BTreeSet::from([
+        "DEEPSEEK_API_KEY",
+        "GEMINI_API_KEY",
+        "NVIDIA_API_KEY",
+        "OPENAI_API_KEY",
+        "CUSTOM_API_KEY",
+    ]);
     let mut endpoints = BTreeSet::new();
     for profile in config.profiles.values() {
         keys.extend(profile.credential_env());
@@ -441,7 +447,7 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
         Err(error) => {
             let fix = match &error {
                 ModelError::MissingEnv { variable, .. } => key_fix(variable),
-                _ => "musadesk doctor --config musadesk.example.toml".into(),
+                _ => "alydeskai doctor --config alydeskai.example.toml".into(),
             };
             report.check("Model routing", false, error.to_string(), fix);
         }
@@ -462,7 +468,7 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
             (Some("127.0.0.1"), Some(8000)) => {
                 "(cd engine/vlx && .venv/bin/python -m deskdive_vlx --model-dir \"$VLX_MODEL_DIR\" --device cuda:0)"
             }
-            _ => "musadesk doctor --config musadesk.example.toml",
+            _ => "alydeskai doctor --config alydeskai.example.toml",
         };
         report.check(
             url.origin().ascii_serialization(),
@@ -486,7 +492,7 @@ pub async fn run(
     let config = match config {
         Ok(config) => config,
         Err(error) => {
-            let fix = "musadesk doctor --config musadesk.example.toml";
+            let fix = "alydeskai doctor --config alydeskai.example.toml";
             if json {
                 report.check("Configuration", false, error.to_string(), fix);
                 report.print(true)?;
@@ -528,7 +534,7 @@ pub async fn run(
         if cfg!(windows) {
             "Start-Process https://www.nvidia.com/drivers/"
         } else if cfg!(target_os = "macos") {
-            "musadesk run --text-only"
+            "alydeskai run --text-only"
         } else {
             "xdg-open https://www.nvidia.com/drivers/"
         },

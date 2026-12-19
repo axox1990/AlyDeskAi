@@ -1,4 +1,4 @@
-//! PC relay client mode: `musadesk relay --url https://…`
+//! PC relay client mode: `alydeskai relay --url https://…`
 //!
 //! The PC only ever dials *out* to the relay over HTTPS (plain HTTP is
 //! refused except for a loopback relay during development). No listening
@@ -39,7 +39,7 @@
 //! - The audit log on stderr records tool name + outcome only: never
 //!   screenshot data, typed text, labels, or any other content.
 //! - `device_id`/`device_secret`/`url` persist in
-//!   `~/.config/musadesk/relay.json` (mode 0600 on Unix; an owner-only,
+//!   `~/.config/alydeskai/relay.json` (mode 0600 on Unix; an owner-only,
 //!   inheritance-protected DACL on Windows, applied to the temp file
 //!   before the secret is written). The secret is never logged and is
 //!   redacted from `Debug`.
@@ -244,12 +244,23 @@ impl RelayConfig {
     }
 }
 
-/// `~/.config/musadesk/relay.json` on every platform, next to the existing
+/// `~/.config/alydeskai/relay.json` on every platform, next to the existing
 /// `env`/`session` files.
 fn relay_config_path() -> Result<PathBuf> {
     let home =
         std::env::home_dir().ok_or_else(|| RelayError::Config("no home directory found".into()))?;
-    Ok(home.join(".config/musadesk/relay.json"))
+    let current = home.join(".config/alydeskai/relay.json");
+    if current.exists() {
+        return Ok(current);
+    }
+    // Pre-rename identity: keep pairing instead of minting a new device.
+    for legacy in [".config/musadesk/relay.json", ".config/deskdive/relay.json"] {
+        let path = home.join(legacy);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    Ok(current)
 }
 
 fn load_config(path: &Path) -> Result<Option<RelayConfig>> {
@@ -400,7 +411,7 @@ fn default_device_name(requested: Option<&str>) -> String {
         .unwrap_or_default();
     let name = sanitize_display(&candidate, 64);
     if name.is_empty() {
-        "musadesk-pc".to_string()
+        "alydeskai-pc".to_string()
     } else {
         name
     }
@@ -699,7 +710,7 @@ fn now_unix() -> i64 {
 /// In relay mode the cache is persisted next to `relay.json` and reloaded
 /// before every command: the relay redelivers an unanswered command after
 /// a few seconds, and with an in-memory-only cache a PC restart (or a
-/// second MusaDesk instance with the same identity) would execute that
+/// second AlyDeskAi instance with the same identity) would execute that
 /// redelivery a second time. Recording the nonce on disk *before*
 /// execution closes that double-execution window; a cache that cannot be
 /// read or written fails closed (commands refused) rather than forgetting.
@@ -1458,7 +1469,7 @@ fn build_http_client(base: &Url) -> Result<reqwest::Client> {
         .https_only(base.scheme() == "https")
         .min_tls_version(MIN_TLS_VERSION)
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("musadesk/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("alydeskai/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| RelayError::Transport("cannot initialize HTTP client"))
 }
@@ -1630,7 +1641,7 @@ fn display_pairing_code(code: &str, expires_in: u64, device_name: &str) {
     let name = sanitize_display(device_name, 64);
     let rule = "=".repeat(56);
     eprintln!("\n{rule}");
-    eprintln!("  MusaDesk relay pairing");
+    eprintln!("  AlyDeskAi relay pairing");
     eprintln!("  Device: {name}");
     eprintln!("\n      Pairing code:   {code}\n");
     eprintln!("  Approve this code in your relay / Muse to pair this PC.");
@@ -2100,13 +2111,13 @@ mod tests {
     #[test]
     fn persistent_replay_cache_survives_restart_and_second_instance() {
         let dir = std::env::temp_dir().join(format!(
-            "musadesk-replay-test-{}",
+            "alydeskai-replay-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = dir.join("relay-replay.json");
         let now = 1_700_000_000;
         // Second instance created before the first records anything
-        // (two MusaDesk processes sharing one identity).
+        // (two AlyDeskAi processes sharing one identity).
         let mut second = ReplayCache::persistent(path.clone());
         let mut first = ReplayCache::persistent(path.clone());
         assert!(first.check_and_insert("nonce-1", now + 600, now));
@@ -2128,7 +2139,7 @@ mod tests {
         // execute; concurrent distinct nonces could also clobber each
         // other's persisted entries.
         let dir = std::env::temp_dir().join(format!(
-            "musadesk-replay-race-{}",
+            "alydeskai-replay-race-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = dir.join("relay-replay.json");
@@ -2181,7 +2192,7 @@ mod tests {
     #[test]
     fn replay_cache_fails_closed_when_the_lock_is_held() {
         let dir = std::env::temp_dir().join(format!(
-            "musadesk-replay-lock-{}",
+            "alydeskai-replay-lock-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = dir.join("relay-replay.json");
@@ -2290,7 +2301,7 @@ mod tests {
     #[test]
     fn config_persists_with_0600_and_round_trips() {
         let dir = std::env::temp_dir().join(format!(
-            "musadesk-relay-test-{}",
+            "alydeskai-relay-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = dir.join("relay.json");
@@ -2531,7 +2542,7 @@ mod tests {
         // (adding a group, dropping the P flag) fails this pin.
         assert_eq!(windows_acl::OWNER_ONLY_SDDL, "D:P(A;;FA;;;OW)");
         let dir = std::env::temp_dir().join(format!(
-            "musadesk-relay-acl-{}",
+            "alydeskai-relay-acl-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = dir.join("relay.json");

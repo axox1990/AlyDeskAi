@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
-use musadesk::{
+use alydeskai::{
     audio, bench,
     control::{self, ControlHandle},
     desktop::{self, DesktopBackend},
@@ -16,6 +15,7 @@ use musadesk::{
     overlay::{self, Overlay},
     relay,
 };
+use clap::{Parser, Subcommand};
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod doctor;
@@ -27,7 +27,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  musadesk ", $command,)+ "\n\nDocumentation  https://github.com/axox1990/MusaDesk")
+        concat!("EXAMPLES", $("\n  alydeskai ", $command,)+ "\n\nDocumentation  https://github.com/axox1990/MusaDesk")
     };
 }
 
@@ -52,7 +52,7 @@ struct Cli {
     /// Display server to use. Normally detected automatically.
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, value_name = "wayland|x11")]
-    session: Option<musadesk::session::Session>,
+    session: Option<alydeskai::session::Session>,
 
     /// Forget a display server choice saved at the prompt, then continue.
     #[cfg(target_os = "linux")]
@@ -67,7 +67,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Open the floating MusaDesk bubble: hover/click to expand, type or
+    /// Open the floating AlyDeskAi bubble: hover/click to expand, type or
     /// speak commands, replies and confirmations appear inside it.
     /// Windows only for now; other platforms use `run` with the HUD.
     #[command(after_help = examples!("gui"))]
@@ -76,7 +76,7 @@ enum Command {
     ///
     /// With no configuration file, voice uses Gemini Live when available.
     /// Typed sessions prefer DeepSeek. Set GEMINI_API_KEY or DEEPSEEK_API_KEY
-    /// in your environment or ~/.config/musadesk/env (legacy ~/.config/deskdive/env also read). The selected model
+    /// in your environment or ~/.config/alydeskai/env (legacy ~/.config/deskdive/env also read). The selected model
     /// receives your commands and screen captures when a display is connected.
     #[command(after_help = examples!("run", "run --text-only --prompt \"Describe the active window.\""))]
     Run {
@@ -99,7 +99,7 @@ enum Command {
         headless_i_understand_the_risk: bool,
     },
     /// Check the desktop, audio tools, local workers and model configuration.
-    #[command(after_help = examples!("doctor", "doctor --json | jq .", "doctor --config musadesk.example.toml"))]
+    #[command(after_help = examples!("doctor", "doctor --json | jq .", "doctor --config alydeskai.example.toml"))]
     Doctor {
         /// Print one JSON report with checks and suggested fixes.
         #[arg(long)]
@@ -119,7 +119,7 @@ enum Command {
         json: bool,
     },
     /// Serve desktop tools over line-delimited JSON-RPC on standard I/O.
-    #[command(after_help = examples!("mcp --print-config", "mcp --headless --headless-i-understand-the-risk", "mcp --config musadesk.example.toml"))]
+    #[command(after_help = examples!("mcp --print-config", "mcp --headless --headless-i-understand-the-risk", "mcp --config alydeskai.example.toml"))]
     Mcp {
         /// Print an OpenCode stdio server configuration and exit.
         #[arg(long)]
@@ -141,7 +141,7 @@ enum Command {
     /// Outbound HTTPS only (plain HTTP is refused except to localhost);
     /// no listening socket is opened. On first run a pairing code is
     /// shown for the owner to approve; the device identity persists in
-    /// ~/.config/musadesk/relay.json. By default every relayed
+    /// ~/.config/alydeskai/relay.json. By default every relayed
     /// screenshot and action is confirmed by the owner on the HUD
     /// (tools/list, session_status and session_stop are not), on top of
     /// the MCP safety gate and physical-stop rules. Press Ctrl-C to stop.
@@ -194,7 +194,7 @@ fn hud_scale(value: &str) -> Result<f32, &'static str> {
         .ok_or("expected a finite HUD scale from 0.5 to 3.0")
 }
 
-/// What a bare `musadesk` (double-click) does.
+/// What a bare `alydeskai` (double-click) does.
 fn default_command() -> Command {
     #[cfg(target_os = "windows")]
     {
@@ -345,26 +345,26 @@ enum Plan {
     /// Ask the user which display server this is.
     Ask(String),
     /// Nobody can be asked, so use what the session itself declares.
-    Assume(musadesk::session::Session, String),
+    Assume(alydeskai::session::Session, String),
     Fail(String),
 }
 
 #[cfg(target_os = "linux")]
 const HOW_TO_CHOOSE: &str =
-    "Choose with --session wayland or --session x11, or set MUSADESK_SESSION.";
+    "Choose with --session wayland or --session x11, or set ALYDESKAI_SESSION.";
 
 /// `optional_display`: the command is useful without a desktop (`mcp`,
 /// `run --headless`). `explicit`: the user named the session with `--session`
-/// or `MUSADESK_SESSION` (legacy `DESKDIVE_SESSION` also accepted), so a problem with it is theirs to hear about rather
+/// or `ALYDESKAI_SESSION` (legacy `DESKDIVE_SESSION` also accepted), so a problem with it is theirs to hear about rather
 /// than something to work around. `may_ask`: a question can safely be put.
 #[cfg(target_os = "linux")]
 fn plan(
-    outcome: &musadesk::session::Outcome,
+    outcome: &alydeskai::session::Outcome,
     optional_display: bool,
     explicit: bool,
     may_ask: bool,
 ) -> Plan {
-    use musadesk::session::Outcome;
+    use alydeskai::session::Outcome;
     match outcome {
         Outcome::Ready { .. } => Plan::Connect,
         Outcome::Headless if optional_display => {
@@ -372,7 +372,7 @@ fn plan(
         }
         Outcome::Headless => Plan::Fail(
             "No display found. Run inside a graphical session, or use \
-             `musadesk run --headless --headless-i-understand-the-risk --text-only` for conversation only."
+             `alydeskai run --headless --headless-i-understand-the-risk --text-only` for conversation only."
                 .into(),
         ),
         // Variables point at a display server that is not there. As without any
@@ -388,7 +388,7 @@ fn plan(
         }
         Outcome::Unsupported { reason, .. } => Plan::Fail(reason.clone()),
         // The user's own input was wrong, for example a mistyped
-        // MUSADESK_SESSION. Asking would paper over it.
+        // ALYDESKAI_SESSION. Asking would paper over it.
         Outcome::NeedsChoice {
             reason,
             fallback: None,
@@ -406,8 +406,8 @@ fn plan(
 /// Whether native Wayland is what the decision needs, so that failing to start
 /// it is the new code's doing and not the user's X11 setup.
 #[cfg(target_os = "linux")]
-fn needs_wayland(outcome: &musadesk::session::Outcome) -> bool {
-    use musadesk::session::{Outcome, Session};
+fn needs_wayland(outcome: &alydeskai::session::Outcome) -> bool {
+    use alydeskai::session::{Outcome, Session};
     match outcome {
         Outcome::Ready { control, .. } => control.backend == Session::Wayland,
         Outcome::Unsupported { session, .. } => *session == Session::Wayland,
@@ -423,7 +423,7 @@ fn needs_wayland(outcome: &musadesk::session::Outcome) -> bool {
 /// `platform_desktop`, `doctor` and the overlay share, so it is made once.
 #[cfg(target_os = "linux")]
 fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
-    use musadesk::session::{self, Outcome};
+    use alydeskai::session::{self, Outcome};
     use std::io::IsTerminal;
 
     // These can run without a display, for conversation and tool discovery.
@@ -458,7 +458,7 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
                 let path = session::remember(answer.session)?;
                 eprintln!(
                     "Saved to {}. To be asked again, run with --forget-session, \
-                     for example `musadesk run --forget-session`.",
+                     for example `alydeskai run --forget-session`.",
                     path.display()
                 );
             }
@@ -508,23 +508,30 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {
         if cli.forget_session {
-            match musadesk::session::forget()? {
+            match alydeskai::session::forget()? {
                 true => eprintln!("Forgot the saved display server choice."),
                 false => eprintln!("No saved display server choice to forget."),
             }
         }
         if let Some(session) = cli.session {
-            musadesk::session::set_requested(session);
+            alydeskai::session::set_requested(session);
         }
     }
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     if let Some(Command::Register { overwrite }) = &cli.command {
-        let path = musadesk::desktop::kwin::register_current(*overwrite)?;
+        let path = alydeskai::desktop::kwin::register_current(*overwrite)?;
         println!("Registered KWin desktop entry at {}", path.display());
         return Ok(());
     }
     if let Some(Command::Doctor { json }) = cli.command {
         return doctor::run(cli.routes(), json, cli.hud_options()).await;
+    }
+    // One-time migration of legacy env-file keys into the OS credential
+    // store (values never logged), then first-run setup when no key
+    // exists anywhere yet.
+    alydeskai::keys::migrate_legacy_env();
+    if matches!(cli.command, Some(Command::Gui)) && alydeskai::keys::needs_first_run_setup() {
+        gui::run_first_run_setup();
     }
     let config = cli.routes()?;
     let models = routing::build_models(&config)?;
@@ -542,12 +549,12 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
                 None
             } else if config.routing.brain == "disabled" {
                 Some(
-                    "مفيش مفتاح نموذج، فالصوت والردود مش هيشتغلوا. حط GEMINI_API_KEY (صوت وكتابة) أو NVIDIA_API_KEY (كتابة بس) في ملف ~/.config/musadesk/env وافتح الأداة تاني."
+                    "مفيش مفتاح نموذج، فالصوت والردود مش هيشتغلوا. حط مفتاح Gemini (صوت وكتابة) أو NVIDIA (كتابة بس) من ⚙ الإعدادات وافتح الأداة تاني."
                         .into(),
                 )
             } else {
                 Some(
-                    "الصوت محتاج GEMINI_API_KEY في ملف ~/.config/musadesk/env. الكتابة شغالة عادي بالمزود الحالي."
+                    "الصوت محتاج مفتاح Gemini من ⚙ الإعدادات. الكتابة شغالة عادي بالمزود الحالي."
                         .into(),
                 )
             };
@@ -697,7 +704,7 @@ fn detach_own_console(_cli: &Cli) -> bool {
 fn show_error_box(message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "MusaDesk".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "AlyDeskAi".encode_utf16().chain([0]).collect();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -750,7 +757,7 @@ fn dispatch_inner(cli: Cli) -> Result<(), Error> {
             // Printing changes nothing, so forgetting would silently not happen.
             return Err(
                 "--forget-session cannot be combined with `mcp --print-config`, \
-                 which only prints. Run `musadesk run --forget-session` on its own first."
+                 which only prints. Run `alydeskai run --forget-session` on its own first."
                     .into(),
             );
         }
@@ -784,7 +791,7 @@ fn dispatch_inner(cli: Cli) -> Result<(), Error> {
                 PathBuf::from(scale.to_string()),
             ]);
         }
-        let config = serde_json::json!({"mcp":{"servers":{"musadesk":{
+        let config = serde_json::json!({"mcp":{"servers":{"alydeskai":{
             "type":"local", "command":serde_json::to_value(command)?
         }}}});
         let mut stdout = io::stdout().lock();
@@ -801,13 +808,13 @@ fn dispatch_inner(cli: Cli) -> Result<(), Error> {
                 .with_ansi(false)
                 .without_time()
                 .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                    meta.target().starts_with("musadesk")
+                    meta.target().starts_with("alydeskai")
                 })),
         )
         .init();
     #[cfg(target_os = "macos")]
     if cli.needs_appkit() {
-        return musadesk::overlay::run_with_appkit(move || start(cli))?;
+        return alydeskai::overlay::run_with_appkit(move || start(cli))?;
     }
     start(cli)
 }
@@ -816,7 +823,7 @@ fn main() -> ExitCode {
     match dispatch(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("MusaDesk: {e}");
+            eprintln!("AlyDeskAi: {e}");
             ExitCode::FAILURE
         }
     }
@@ -883,7 +890,7 @@ fn headless_alone_is_refused_and_acknowledgement_implies_headless() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use musadesk::session::{Control, How, Outcome, Session};
+    use alydeskai::session::{Control, How, Outcome, Session};
 
     use super::*;
 
@@ -952,7 +959,7 @@ mod tests {
 
     fn typo() -> Outcome {
         Outcome::NeedsChoice {
-            reason: "MUSADESK_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
+            reason: "ALYDESKAI_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
             fallback: None,
         }
     }

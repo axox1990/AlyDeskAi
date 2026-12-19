@@ -506,7 +506,7 @@ impl Brain for Responses {
                     scene.revision = revision;
                     if client.policy.observation_blocked(&observation).is_some() {
                         content.push(json!({"type":"input_text","text":
-                            "[Screenshot withheld by MusaDesk scope policy: the active                              window is a blocked app. Do not act on it; tell the user                              to switch to an allowed app.]"}));
+                            "[Screenshot withheld by AlyDeskAi scope policy: the active                              window is a blocked app. Do not act on it; tell the user                              to switch to an allowed app.]"}));
                     } else {
                         let data = media::jpeg(observation.frame, 512).await?;
                         content.push(json!({"type":"input_image",

@@ -3,8 +3,8 @@ pub mod fixture;
 #[path = "control_support.rs"]
 pub mod support;
 
+use alydeskai::{control::*, desktop::*, models::*, overlay::*, ui_copy::ERR_DRIFT_CANCELLED};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::pending, poll, stream};
-use musadesk::{control::*, desktop::*, models::*, overlay::*, ui_copy::ERR_DRIFT_CANCELLED};
 use serde_json::json;
 use std::{
     sync::{

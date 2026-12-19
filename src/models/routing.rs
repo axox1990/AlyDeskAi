@@ -56,20 +56,71 @@ impl RoutingConfig {
             profile.allow_custom_endpoint_with_key = true;
             config.profiles.insert("nvidia".into(), profile);
         }
+        // OpenAI (official host) and the user-configured custom provider
+        // from the setup screen, when their keys are present.
+        if credential_present("OPENAI_API_KEY") {
+            let mut profile = ProfileConfig::new("openai-compat");
+            profile.api_key_env = Some("OPENAI_API_KEY".into());
+            profile.model = secret("OPENAI_MODEL").map(|value| value.0);
+            config.profiles.insert("openai".into(), profile);
+        }
+        let settings = crate::keys::Settings::load();
+        if credential_present("CUSTOM_API_KEY")
+            && let Some(endpoint) = settings
+                .custom_endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut profile = ProfileConfig::new("openai-compat");
+            profile.endpoint = Some(endpoint.into());
+            profile.api_key_env = Some("CUSTOM_API_KEY".into());
+            profile.model = settings.custom_model.clone();
+            // The owner typed this endpoint into the setup screen
+            // themselves; that is the explicit opt-in.
+            profile.allow_custom_endpoint_with_key = true;
+            config.profiles.insert("custom".into(), profile);
+        }
+        // Default provider chosen on the setup screen wins when its key
+        // is present; otherwise the historical auto order applies.
+        let chosen = settings
+            .default_provider
+            .as_deref()
+            .and_then(|id| match id {
+                "gemini" => Some("live"),
+                "deepseek" => Some("fast"),
+                "nvidia" => Some("nvidia"),
+                "openai" => Some("openai"),
+                "custom" => Some("custom"),
+                _ => None,
+            })
+            .filter(|name| config.profiles.contains_key(*name));
         let order: &[&str] = if text_only {
-            &["fast", "nvidia", "live"]
+            &["fast", "nvidia", "openai", "custom", "live"]
         } else {
-            &["live", "nvidia", "fast"]
+            &["live", "nvidia", "fast", "openai", "custom"]
         };
-        let mut available = order
+        let mut available: Vec<&str> = order
             .iter()
-            .filter(|name| config.profiles.contains_key(**name));
+            .copied()
+            .filter(|name| config.profiles.contains_key(*name))
+            .collect();
+        if let Some(chosen) = chosen {
+            available.retain(|name| *name != chosen);
+            available.insert(0, chosen);
+        }
+        let mut available = available.into_iter();
         if let Some(primary) = available.next() {
-            config.routing.brain = (*primary).into();
-            if *primary == "live" {
+            config.routing.brain = primary.into();
+            if primary == "live" {
                 config.routing.speech = "passthrough".into();
             }
-            config.brain_fallbacks = available.map(|name| (*name).to_string()).collect();
+            // Provider failover is frozen OFF by default (diagnosis
+            // 2026-12-19): one primary, failures surface immediately.
+            // ALYDESKAI_ENABLE_PROVIDER_FAILOVER=1 re-enables switching.
+            if crate::features::provider_failover_enabled() {
+                config.brain_fallbacks = available.map(str::to_string).collect();
+            }
         }
         config
     }
@@ -174,7 +225,11 @@ fn key_variable_host(variable: &str) -> Option<&'static str> {
 /// `api_key_env` may only name a plausible API-key variable, so a copied
 /// config cannot point it at an unrelated secret (audit H6).
 fn valid_key_variable(name: &str) -> bool {
-    const KNOWN: &[&str] = &["DESKDIVE_ROUTER_KEY", "MUSADESK_ROUTER_KEY"];
+    const KNOWN: &[&str] = &[
+        "DESKDIVE_ROUTER_KEY",
+        "MUSADESK_ROUTER_KEY",
+        "ALYDESKAI_ROUTER_KEY",
+    ];
     let shape_ok = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name
@@ -226,6 +281,8 @@ pub fn provider_label(name: &str, profile: Option<&ProfileConfig>) -> String {
         "live" => "Gemini".into(),
         "nvidia" => "NVIDIA".into(),
         "fast" => "DeepSeek".into(),
+        "openai" => "OpenAI".into(),
+        "custom" => "مزود مخصص".into(),
         "disabled" => "مفيش نموذج".into(),
         other => profile
             .map(|p| format!("{other} ({})", p.adapter))
@@ -359,23 +416,49 @@ impl ProfileConfig {
     }
 }
 
+/// Renamed variables keep their pre-rename names as read-only aliases, so
+/// an env file or shell export from the MusaDesk era still resolves.
+fn legacy_aliases(variable: &str) -> &'static [&'static str] {
+    match variable {
+        "ALYDESKAI_ROUTER_KEY" | "DESKDIVE_ROUTER_KEY" => {
+            &["ALYDESKAI_ROUTER_KEY", "MUSADESK_ROUTER_KEY"]
+        }
+        _ => &[],
+    }
+}
+
 fn secret(variable: &str) -> Option<Secret> {
-    env::var(variable)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            let home = env::home_dir()?;
-            // MusaDesk config dir, with legacy DeskDive dir as fallback.
-            for dir in [".config/musadesk/env", ".config/deskdive/env"] {
-                if let Ok(source) = fs::read_to_string(home.join(dir))
-                    && let Some(value) = file_value(&source, variable)
-                {
-                    return Some(value);
-                }
-            }
-            None
-        })
-        .map(Secret)
+    let from_env = |name: &str| env::var(name).ok().filter(|v| !v.trim().is_empty());
+    if let Some(value) =
+        from_env(variable).or_else(|| legacy_aliases(variable).iter().find_map(|a| from_env(a)))
+    {
+        return Some(Secret(value));
+    }
+    // Keys saved from the in-app setup screen (Windows Credential
+    // Manager / DPAPI on Windows; see crate::keys).
+    if let Some(value) = crate::keys::stored_key(variable) {
+        return Some(Secret(value));
+    }
+    let home = env::home_dir()?;
+    // AlyDeskAi config dir, with legacy MusaDesk/DeskDive dirs as
+    // fallback (pre-rename installs keep working; first-run migration
+    // copies these into the credential store).
+    for dir in [
+        ".config/alydeskai/env",
+        ".config/musadesk/env",
+        ".config/deskdive/env",
+    ] {
+        if let Ok(source) = fs::read_to_string(home.join(dir))
+            && let Some(value) = file_value(&source, variable).or_else(|| {
+                legacy_aliases(variable)
+                    .iter()
+                    .find_map(|alias| file_value(&source, alias))
+            })
+        {
+            return Some(Secret(value));
+        }
+    }
+    None
 }
 
 pub fn credential_present(variable: &str) -> bool {
@@ -433,7 +516,7 @@ impl Selected {
 
 /// Startup disclosure (audit H6/M3): what leaves this machine, to which
 /// host, and which credential source is used. Never includes key values.
-/// Printed by [`build_models`] and shown by `musadesk doctor`.
+/// Printed by [`build_models`] and shown by `alydeskai doctor`.
 pub fn disclosure_lines(config: &RoutingConfig) -> Vec<String> {
     let routes = &config.routing;
     let roles = [
@@ -510,7 +593,7 @@ pub fn disclosure_lines(config: &RoutingConfig) -> Vec<String> {
 /// can build a replacement bundle before dropping the currently active one.
 pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
     for line in disclosure_lines(config) {
-        eprintln!("[musadesk] data disclosure: {line}");
+        eprintln!("[alydeskai] data disclosure: {line}");
     }
     let policy = config.scope_policy();
     let routes = &config.routing;
@@ -746,7 +829,7 @@ mod tests {
     #[test]
     fn shipped_example_config_validates() {
         let config =
-            RoutingConfig::from_toml_str(include_str!("../../musadesk.example.toml")).unwrap();
+            RoutingConfig::from_toml_str(include_str!("../../alydeskai.example.toml")).unwrap();
         assert!(config.profiles["router"].allow_custom_endpoint_with_key);
     }
 

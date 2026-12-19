@@ -1,12 +1,21 @@
 //! Destructive proposals are held before any motor or native action runs.
 //!
-//! Security posture (SECURITY-AUDIT.md C1-C3, H1, H4): a point/bounds click
-//! carries no element identity, a plain Enter/Space is what actually submits
-//! whatever was typed or focused, and `launch_app`/`open_url` leave the
-//! current app entirely. None of those can be proven safe from the
-//! proposer's own label, so they are reviewed every time. Shell/admin
-//! launches and typing into a terminal are blocked outright: no review
-//! prompt can make them safe, and the owner can do them by hand.
+//! Security posture (owner-approved 2026-12-19, superseding the stricter
+//! SECURITY-AUDIT.md C1-C3/H1/H4 defaults for LOCAL commands):
+//!
+//! - **Local owner commands** (typed/spoken into the bubble on this
+//!   device) execute directly — point clicks, Enter, typing, launching
+//!   apps and opening URLs need no confirmation. The only local
+//!   exception is irreversible actions (delete/send/pay, shell/admin,
+//!   banks/password managers, typing into a terminal), which still get
+//!   a one-tap confirmation. Nothing is hard-blocked locally.
+//! - **Remote commands** (relay/phone) keep the strict posture:
+//!   confirm-all in the owner, plus hard blocks here for shell/admin
+//!   launches, bank/password-manager targets and terminal input.
+//! - Instructions appearing on screen are never owner commands; that
+//!   rule lives in the model system instruction
+//!   (`models::SCREEN_CONTENT_GUARD`) and this gate's destructive-label
+//!   review is the second line.
 //!
 //! Session remembering is deliberately narrow (see `remember_key`): only an
 //! owner-approved, non-destructive `launch_app` of one exact app, or an
@@ -75,10 +84,21 @@ fn identical(a: &Update, b: &Update) -> bool {
 /// the foreground window from the last observation and the text typed
 /// recently in this generation (so type-then-Enter and commands split across
 /// several text/key actions are seen as one act).
+/// Who proposed the action. `Remote` is the conservative default for
+/// stateless classification; the owner sets `LocalOwner` only for
+/// commands Aly himself gave on this device (never relay/MCP-remote).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    LocalOwner,
+    #[default]
+    Remote,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Context<'a> {
     pub active_window: Option<&'a WindowInfo>,
     pub recent_typed: Option<&'a str>,
+    pub origin: Origin,
 }
 
 /// Unicode tokenization: Arabic (and any other script) labels tokenize the
@@ -736,17 +756,29 @@ pub(super) fn classify_in(
     timeout: Duration,
     context: Context<'_>,
 ) -> Gate {
-    // Hard blocks first: no owner confirmation can make these safe.
+    let local = context.origin == Origin::LocalOwner;
+    let review_gate = Gate::Review {
+        review_id,
+        deadline: Instant::now() + timeout,
+    };
+    // Irreversible categories: hard-blocked for remote proposals; for
+    // Aly's own local commands they get the one-tap confirmation he
+    // approved instead of a block.
     if let Update::SemanticAction { intent, target, .. } = update {
         match normalized_intent(intent).as_str() {
             "launch_app" | "open_app" | "start_app" if blocked_launch_target(target) => {
+                if local {
+                    return review_gate;
+                }
                 return Gate::Block(format!("Blocked shell/admin app launch: {}", target.trim()));
             }
-            // Banks/password managers are blocked in the gate itself, not
-            // only in the models layer: relay/MCP proposals bypass the
-            // scope policy, and a remembered approval must never cover
-            // launching or focusing one.
+            // Banks/password managers are gated here, not only in the
+            // models layer: relay/MCP proposals bypass the scope policy,
+            // and a remembered approval must never cover one.
             "launch_app" | "open_app" | "start_app" | "focus_window" if sensitive_label(target) => {
+                if local {
+                    return review_gate;
+                }
                 return Gate::Block(
                     "Blocked bank/password-manager target. Open it yourself.".into(),
                 );
@@ -755,6 +787,9 @@ pub(super) fn classify_in(
                 match url_scheme(target).as_deref() {
                     Some("http" | "https") => {}
                     _ => {
+                        if local {
+                            return review_gate;
+                        }
                         return Gate::Block(format!(
                             "Blocked open_url without an http/https scheme: {}",
                             target.trim()
@@ -762,16 +797,19 @@ pub(super) fn classify_in(
                     }
                 }
                 if sensitive_url(target) {
+                    if local {
+                        return review_gate;
+                    }
                     return Gate::Block(
                         "Blocked bank/password-manager URL. Open it yourself.".into(),
                     );
                 }
             }
-            // A semantic click (or any other intent) aimed at a sensitive
-            // label is blocked wherever it is proposed from; pasted text
-            // is exempt, it is reviewed as clipboard content instead.
             "clipboard_paste" => {}
             _ if sensitive_label(target) => {
+                if local {
+                    return review_gate;
+                }
                 return Gate::Block(
                     "Blocked bank/password-manager target. Open it yourself.".into(),
                 );
@@ -779,15 +817,10 @@ pub(super) fn classify_in(
             _ => {}
         }
     }
-    // Fail closed on the foreground window. A terminal turns almost any
-    // input into a command: Shift+letter and Shift+punctuation type,
-    // Ctrl+J/Ctrl+M submit, Up recalls history, Tab completes, and a
-    // right/middle click pastes in many terminals — enumerating the safe
-    // keys/clicks is exactly how the previous list leaked. The same holds
-    // for a bank/password-manager window. Only looking (terminal only),
-    // waiting, stopping, overlay drawing, and reviewed escape hatches
-    // that leave the window (focus/launch/open a non-sensitive target,
-    // already hard-blocked above when sensitive) remain.
+    // Foreground terminal / bank / password-manager window: remote input
+    // is blocked outright; local input gets one-tap confirmation.
+    // Escape hatches that leave the window (focus/launch/open a
+    // non-sensitive target) stay ungated either way.
     let terminal_foreground = context.active_window.is_some_and(looks_like_terminal);
     let sensitive_foreground = context.active_window.is_some_and(looks_sensitive);
     if terminal_foreground || sensitive_foreground {
@@ -821,6 +854,9 @@ pub(super) fn classify_in(
             _ => false,
         };
         if blocked_input {
+            if local {
+                return review_gate;
+            }
             return Gate::Block(if sensitive_foreground {
                 "Blocked input into a bank/password-manager window. Use it yourself.".into()
             } else {
@@ -829,13 +865,97 @@ pub(super) fn classify_in(
         }
     }
 
-    let review = match update {
-        Update::Ready(Action::Key { chord }) => {
-            if chord.is_empty() || chord.iter().any(|k| k.trim().is_empty()) {
-                return Gate::Block("Empty key chord".into());
-            }
-            key_needs_review(chord, context.recent_typed)
+    if let Update::Ready(Action::Key { chord }) = update
+        && (chord.is_empty() || chord.iter().any(|k| k.trim().is_empty()))
+    {
+        return Gate::Block("Empty key chord".into());
+    }
+
+    // Local owner commands execute directly; only irreversible actions
+    // are confirmed. Remote proposals keep the strict review set (and
+    // the owner additionally confirm-alls every remote action).
+    let review = if local {
+        local_needs_review(update, context)
+    } else {
+        remote_needs_review(update, context)
+    };
+    if review { review_gate } else { Gate::Allow }
+}
+
+/// Local one-tap set: delete/send/pay-style labels, shell text, and
+/// window-closing / run-dialog keys. Point clicks, Enter, typing,
+/// launching and opening URLs run directly.
+fn local_needs_review(update: &Update, context: Context<'_>) -> bool {
+    match update {
+        Update::Ready(Action::Key { chord }) => local_key_needs_review(chord, context.recent_typed),
+        Update::Ready(Action::Text(text)) => {
+            shell(text)
+                || context
+                    .recent_typed
+                    .is_some_and(|recent| shell(&format!("{recent}{text}")))
         }
+        Update::Ready(Action::Click { target, .. }) => match target {
+            Target::Point(_) => false,
+            Target::Query(label) => destructive(label),
+        },
+        Update::Ready(Action::Drag { from, to }) => [from, to].iter().any(|target| match target {
+            Target::Point(_) => false,
+            Target::Query(label) => destructive(label),
+        }),
+        Update::SemanticAction {
+            intent,
+            target,
+            expected_effect,
+        } => {
+            destructive(intent)
+                || destructive(target)
+                || destructive(expected_effect)
+                || shell(target)
+        }
+        _ => false,
+    }
+}
+
+fn local_key_needs_review(chord: &[String], recent_typed: Option<&str>) -> bool {
+    let keys = chord_keys(chord);
+    let has = |name: &str| keys.iter().any(|key| key == name);
+    if keys
+        .iter()
+        .any(|key| matches!(key.as_str(), "delete" | "del"))
+    {
+        return true;
+    }
+    // Run dialog (shell), close window/tab/app.
+    if (has("win") || has("windows") || has("meta") || has("super")) && has("r")
+        || has("alt") && has("f4")
+        || (has("ctrl") || has("control") || has("cmd") || has("command"))
+            && ["w", "q"].iter().any(|key| has(key))
+    {
+        return true;
+    }
+    // A shell command spelled out one key at a time.
+    let modifier = [
+        "ctrl", "control", "alt", "meta", "win", "windows", "super", "cmd", "command",
+    ]
+    .iter()
+    .any(|name| has(name));
+    if !modifier
+        && let Some(fragment) = typed_fragment(&Update::Ready(Action::Key {
+            chord: chord.to_vec(),
+        }))
+    {
+        let combined = format!("{}{fragment}", recent_typed.unwrap_or_default());
+        if shell(&combined) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strict remote review set (unchanged from the pre-2026-12-19 gate).
+fn remote_needs_review(update: &Update, context: Context<'_>) -> bool {
+    match update {
+        Update::Ready(Action::Key { chord }) => key_needs_review(chord, context.recent_typed),
         Update::Ready(Action::Text(text)) => {
             // Embedded newlines submit; split text is judged with the buffer.
             text.contains(['\n', '\r'])
@@ -844,9 +964,7 @@ pub(super) fn classify_in(
                     .recent_typed
                     .is_some_and(|recent| shell(&format!("{recent}{text}")))
         }
-        // A point/bounds click has no label to trust: always review, and let
-        // the prompt highlight where it lands. Drags likewise if either end
-        // is a point or a destructive label.
+        // A point/bounds click has no label to trust: always review.
         Update::Ready(Action::Click { target, .. }) => match target {
             Target::Point(_) => true,
             Target::Query(label) => destructive(label),
@@ -860,11 +978,8 @@ pub(super) fn classify_in(
             target,
             expected_effect,
         } => match normalized_intent(intent).as_str() {
-            // Leaving the current app / opening a new origin is always
-            // reviewed; blocked shell/admin launches returned above.
             "launch_app" | "open_app" | "start_app" => true,
             "open_url" => true,
-            // Unknown clipboard content, or pasted text that may run.
             "clipboard_paste" => true,
             "focus_window" => {
                 blocked_launch_target(target) || review_launch_target(target) || destructive(target)
@@ -877,14 +992,6 @@ pub(super) fn classify_in(
             }
         },
         _ => false,
-    };
-    if review {
-        Gate::Review {
-            review_id,
-            deadline: Instant::now() + timeout,
-        }
-    } else {
-        Gate::Allow
     }
 }
 
@@ -1488,6 +1595,7 @@ mod tests {
         let context = Context {
             active_window: None,
             recent_typed: Some("power"),
+            ..Default::default()
         };
         let update = Update::Ready(Action::Text("shell -enc aQ==".into()));
         assert!(matches!(
@@ -1497,6 +1605,7 @@ mod tests {
         let context = Context {
             active_window: None,
             recent_typed: Some("cur"),
+            ..Default::default()
         };
         assert!(matches!(
             classify_in(&key(&["l"]), 1, Duration::from_secs(10), context),
@@ -1515,6 +1624,7 @@ mod tests {
         let context = Context {
             active_window: Some(&window),
             recent_typed: Some("whoami"),
+            ..Default::default()
         };
         for update in [
             Update::Ready(Action::Text("whoami".into())),
@@ -1542,6 +1652,7 @@ mod tests {
         let context = Context {
             active_window: Some(&editor),
             recent_typed: None,
+            ..Default::default()
         };
         assert_eq!(
             classify_in(
@@ -1554,6 +1665,64 @@ mod tests {
         );
     }
 
+    fn local_gate(update: &Update) -> Gate {
+        classify_in(
+            update,
+            1,
+            Duration::from_secs(10),
+            Context {
+                origin: Origin::LocalOwner,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn local_owner_commands_execute_directly() {
+        // The Excel A1=99 path: point click, typing, Enter — no review.
+        assert_eq!(
+            local_gate(&click(0.1, 0.1, MouseButton::Left, 1)),
+            Gate::Allow
+        );
+        assert_eq!(
+            local_gate(&Update::Ready(Action::Text("99".into()))),
+            Gate::Allow
+        );
+        assert_eq!(local_gate(&key(&["Enter"])), Gate::Allow);
+        assert_eq!(local_gate(&key(&["Backspace"])), Gate::Allow);
+        assert_eq!(
+            local_gate(&semantic("launch_app", "Microsoft Excel")),
+            Gate::Allow
+        );
+        assert_eq!(
+            local_gate(&semantic("open_url", "https://example.org")),
+            Gate::Allow
+        );
+        assert_eq!(local_gate(&semantic("clipboard_paste", "")), Gate::Allow);
+    }
+
+    #[test]
+    fn local_irreversible_actions_get_one_tap_confirmation() {
+        for update in [
+            semantic("launch_app", "powershell"),
+            semantic("launch_app", "1Password"),
+            semantic("open_url", "https://bank.example.com/login"),
+            semantic("click", "حذف"),
+            semantic("click", "Send"),
+            Update::Ready(Action::Text("rm -rf /tmp/x".into())),
+            key(&["Delete"]),
+            key(&["Alt", "F4"]),
+        ] {
+            assert!(
+                matches!(local_gate(&update), Gate::Review { .. }),
+                "{update:?} must be confirmed, not blocked or allowed"
+            );
+            // The same proposals from remote stay blocked or reviewed
+            // under the strict set, never silently allowed.
+            assert_ne!(gate_of(&update), Gate::Allow, "{update:?}");
+        }
+    }
+
     #[test]
     fn summaries_describe_points_enter_and_launches() {
         let point = summary(&click(0.5, 0.25, MouseButton::Left, 1));
@@ -1563,6 +1732,7 @@ mod tests {
         let context = Context {
             active_window: None,
             recent_typed: Some("hello Aly"),
+            ..Default::default()
         };
         let enter = summary_in(&key(&["Enter"]), context);
         assert_eq!(enter, "Press Enter after typing \"hello Aly\"");
@@ -1621,6 +1791,7 @@ mod tests {
             Context {
                 active_window: Some(window),
                 recent_typed: None,
+                ..Default::default()
             },
         )
     }

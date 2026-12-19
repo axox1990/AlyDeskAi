@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, Write};
 
-use musadesk::{
+use alydeskai::{
     control::{ControlError, ControlHandle, SessionEvent, SessionState},
     diag,
     ui_copy::*,

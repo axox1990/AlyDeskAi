@@ -4,7 +4,7 @@
 //! visibly happened, with no trace anywhere Aly could send back. This log
 //! records event types, names and codes only — never command text,
 //! screenshots, transcripts or key values — at
-//! `~/.config/musadesk/musadesk.log` (next to the env file), capped at
+//! `~/.config/alydeskai/alydeskai.log` (next to the env file), capped at
 //! ~512 KB with one rotated generation. Every line is sanitized before it
 //! touches disk, and logging is best-effort: a log failure must never break
 //! the session it is diagnosing.
@@ -22,21 +22,21 @@ const MAX_LINE_CHARS: usize = 500;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// `~/.config/musadesk/musadesk.log` on every platform, next to the env
+/// `~/.config/alydeskai/alydeskai.log` on every platform, next to the env
 /// file and relay.json Aly already knows about.
 pub fn log_path() -> Option<PathBuf> {
     Some(
         std::env::home_dir()?
             .join(".config")
-            .join("musadesk")
-            .join("musadesk.log"),
+            .join("alydeskai")
+            .join("alydeskai.log"),
     )
 }
 
 /// Path as shown to Aly in the panel welcome text.
 pub fn log_path_display() -> String {
     log_path().map_or_else(
-        || "~/.config/musadesk/musadesk.log".to_string(),
+        || "~/.config/alydeskai/alydeskai.log".to_string(),
         |path| path.display().to_string(),
     )
 }
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn sanitize_redacts_key_like_tokens_and_secrets() {
-        let key = "AIzaSyA1234567890abcdefghijklmnopqrstuv";
+        let key = concat!("AIza", "SyFAKE-TEST-KEY-NOT-REAL-000000000");
         let line = sanitize(&format!(
             "setup failed key={key} Bearer abcdef0123456789abcdef0123456789 \
              api_key=whatever url=wss://example.com/ws?key={key} code=1007"
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn append_rotates_past_the_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("musadesk.log");
+        let path = dir.path().join("alydeskai.log");
         append_line(&path, 64, &"x".repeat(100));
         append_line(&path, 64, "fresh\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "fresh\n");

@@ -1,7 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
-use musadesk::{
+use alydeskai::{
     desktop::{NormPoint, Observation, Rect},
     models::{
         BrainEvent, BrainInput, Check, Ctx, ModelError, MotorEvent, MotorGoal, MotorStatus,
@@ -10,6 +9,7 @@ use musadesk::{
     },
     ui_copy::ERR_MISSING_ENV,
 };
+use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -344,7 +344,7 @@ fn test_key_env() {
     ONCE.call_once(|| {
         // SAFETY: set once to a fixed non-secret value before any test
         // reads it; no test mutates or removes it afterwards.
-        unsafe { std::env::set_var("MUSADESK_TEST_API_KEY", "deskdive") }
+        unsafe { std::env::set_var("ALYDESKAI_TEST_API_KEY", "deskdive") }
     });
 }
 
@@ -427,7 +427,7 @@ async fn file_loading_redaction_and_process_precedence() {
 
 #[tokio::test]
 async fn swapping_builtin_speech_and_disabled_verify_keeps_gateway_brain_and_motor() {
-    let config = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY")
+    let config = gateway_config("http://127.0.0.1:1/v1", "ALYDESKAI_TEST_API_KEY")
         .replace("verify = \"gateway\"", "verify = \"disabled\"")
         .replace("speech = \"gateway\"", "speech = \"disabled\"");
     let config = RoutingConfig::from_toml_str(&config).unwrap();
@@ -469,7 +469,7 @@ async fn swapping_builtin_speech_and_disabled_verify_keeps_gateway_brain_and_mot
 
 #[test]
 fn direct_and_os_are_owned_by_the_motor_and_verify_factories() {
-    let base = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY");
+    let base = gateway_config("http://127.0.0.1:1/v1", "ALYDESKAI_TEST_API_KEY");
     for (role, name) in [("motor", "direct"), ("verify", "os")] {
         let mut config = RoutingConfig::from_toml_str(&base).unwrap();
         if role == "motor" {
@@ -492,7 +492,7 @@ async fn websocket_gateway_handles_duplex_brain_input_and_fences_stale_updates()
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let config =
-        RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap();
+        RoutingConfig::from_toml_str(&gateway_config(&endpoint, "ALYDESKAI_TEST_API_KEY")).unwrap();
     let bundle = build_models(&config).unwrap();
     let server = tokio::spawn(async move {
         let socket = listener.accept().await.unwrap().0;
@@ -528,7 +528,7 @@ async fn websocket_gateway_handles_duplex_brain_input_and_fences_stale_updates()
 
 #[tokio::test]
 async fn cancellation_preempts_buffered_audio_and_expired_deadlines_prevent_io() {
-    let config = gateway_config("http://127.0.0.1:1/v1", "MUSADESK_TEST_API_KEY")
+    let config = gateway_config("http://127.0.0.1:1/v1", "ALYDESKAI_TEST_API_KEY")
         .replace("speech = \"gateway\"", "speech = \"passthrough\"");
     let models = build_models(&RoutingConfig::from_toml_str(&config).unwrap()).unwrap();
     let mut context = ctx();
@@ -561,7 +561,7 @@ async fn cancellation_preempts_buffered_audio_and_expired_deadlines_prevent_io()
 async fn reloading_toml_switches_cloud_and_local_adapters_behind_identical_brain_events() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-    let mut source = gateway_config(&endpoint, "MUSADESK_TEST_API_KEY");
+    let mut source = gateway_config(&endpoint, "ALYDESKAI_TEST_API_KEY");
     for adapter in [
         "deepseek-chat",
         "openai-compat",
@@ -570,7 +570,7 @@ async fn reloading_toml_switches_cloud_and_local_adapters_behind_identical_brain
         "anthropic",
         "ollama",
     ] {
-        source.push_str(&format!("\n[profiles.{adapter}]\nadapter='{adapter}'\nmodel='fixture'\nendpoint='{endpoint}'\napi_key_env='MUSADESK_TEST_API_KEY'\n"));
+        source.push_str(&format!("\n[profiles.{adapter}]\nadapter='{adapter}'\nmodel='fixture'\nendpoint='{endpoint}'\napi_key_env='ALYDESKAI_TEST_API_KEY'\n"));
     }
     for (adapter, path, response) in [
         (
@@ -630,7 +630,8 @@ async fn gateway_ws_half_close_drains_every_brain_turn_until_end() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let bundle = build_models(
-        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap(),
+        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "ALYDESKAI_TEST_API_KEY"))
+            .unwrap(),
     )
     .unwrap();
     let server = tokio::spawn(async move {
@@ -686,7 +687,8 @@ async fn gateway_ws_handles_speech_pointer_samples_and_visual_checks() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}/v1", listener.local_addr().unwrap());
     let bundle = build_models(
-        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "MUSADESK_TEST_API_KEY")).unwrap(),
+        &RoutingConfig::from_toml_str(&gateway_config(&endpoint, "ALYDESKAI_TEST_API_KEY"))
+            .unwrap(),
     )
     .unwrap();
     let server = tokio::spawn(async move {
@@ -846,7 +848,7 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
         [profiles.live]
         adapter = "gemini-live"
         endpoint = "ws://127.0.0.1:1"
-        api_key_env = "MUSADESK_TEST_API_KEY"
+        api_key_env = "ALYDESKAI_TEST_API_KEY"
     "#,
     )
     .unwrap();
@@ -865,7 +867,7 @@ async fn shared_live_profile_sends_mic_pcm_to_one_duplex_brain() {
 #[test]
 fn example_profiles_resolve_offline_without_provider_credentials() {
     test_key_env();
-    let mut config = RoutingConfig::from_file("musadesk.example.toml").unwrap();
+    let mut config = RoutingConfig::from_file("alydeskai.example.toml").unwrap();
     assert_eq!(config.routing.speech, "disabled");
     assert_eq!(config.routing.brain, "fast");
     assert_eq!(config.routing.motor, "direct");
@@ -894,7 +896,7 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
     ] {
         let profile = config.profiles.get_mut(name).unwrap();
         assert_eq!(profile.credential_env(), Some(key));
-        profile.api_key_env = Some("MUSADESK_TEST_API_KEY".into());
+        profile.api_key_env = Some("ALYDESKAI_TEST_API_KEY".into());
     }
     for (speech, brain, motor, verify) in [
         ("disabled", "fast", "direct", "os"),
@@ -907,7 +909,7 @@ fn example_profiles_resolve_offline_without_provider_credentials() {
         ("disabled", "disabled", "direct", "os_then_vlx"),
         ("router", "router", "router", "router"),
     ] {
-        config.routing = musadesk::models::Routes {
+        config.routing = alydeskai::models::Routes {
             speech: speech.into(),
             brain: brain.into(),
             motor: motor.into(),
@@ -944,7 +946,7 @@ async fn target_guidance_follows_the_selected_motor() {
         [profiles.gateway]
         adapter="aggregate"
         endpoint="{endpoint}"
-        api_key_env="MUSADESK_TEST_API_KEY"
+        api_key_env="ALYDESKAI_TEST_API_KEY"
     "#
     ))
     .unwrap();
@@ -956,7 +958,7 @@ async fn target_guidance_follows_the_selected_motor() {
         ("standalone", "only with a grounding model"),
     ] {
         let brain = if motor == "standalone" {
-            musadesk::models::brain::build(&config.profiles["chat"], None).unwrap()
+            alydeskai::models::brain::build(&config.profiles["chat"], None).unwrap()
         } else {
             config.routing.motor = motor.into();
             build_models(&config).unwrap().brain

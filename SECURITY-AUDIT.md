@@ -1,4 +1,4 @@
-# MusaDesk Security Audit — 2026-12-18
+# AlyDeskAi Security Audit — 2026-12-18
 
 Read-only audit of this fork (HEAD `5e84dfb`). No repo code was run for the
 audit; findings are from source inspection. Threat model: owner on Windows 11,
@@ -6,7 +6,7 @@ agent driven by a cloud model / MCP client that may be prompt-injected by
 screen content, plus other local processes. A same-user attacker process
 already owns the desktop, so findings are rated for what they add beyond that.
 
-**Verdict:** Do not trust MusaDesk yet on a real desktop with banking,
+**Verdict:** Do not trust AlyDeskAi yet on a real desktop with banking,
 WhatsApp, original Excel files, or a terminal open. The safety gate is a
 speed bump for honestly-labelled English actions, not a safety boundary.
 Supervised test only, non-headless, ideally a sandbox account/VM, with a
@@ -117,9 +117,9 @@ endpoint + key source at startup/`doctor`.
 ### H7. Installers still fetch upstream DeskDive, unsigned; checksum same-origin
 `scripts/install.ps1:4`, `scripts/install.sh:6` hardcode
 `github.com/lymvista/DeskDive` and install `deskdive.exe` — following this
-repo's install path installs upstream's binary, not MusaDesk.
+repo's install path installs upstream's binary, not AlyDeskAi.
 `.github/workflows/release.yml:39,68-72` packages `deskdive.exe` while
-`Cargo.toml:13-15` builds `musadesk` — fork release would fail/ship wrong
+`Cargo.toml:13-15` builds `alydeskai` — fork release would fail/ship wrong
 name. Windows binary not Authenticode-signed; `SECURITY.md:16-24` SignPath
 policy has no signing step in `release.yml` — aspirational. SHA-256 verified
 and fail-closed (good) but `SHA256SUMS` comes from the same release
@@ -135,7 +135,7 @@ with `cargo build --release --locked`.
 
 ## Medium
 
-- **M1. Key storage plaintext, no ACL/DPAPI.** `~/.config/musadesk/env`
+- **M1. Key storage plaintext, no ACL/DPAPI.** `~/.config/alydeskai/env`
   (legacy deskdive path) read at `routing.rs:193-210`; on Windows that's
   under the user profile, no permission check/warning; only Unix chmod
   guidance (`README.md:118-120`). Any same-user process can read it.
@@ -214,7 +214,7 @@ with `cargo build --release --locked`.
   disabled so keys can't bounce (`transport.rs:165-167`, `vision.rs:80-83`).
 - Redaction thorough: `Secret` Debug `[REDACTED]`, sensitive headers,
   literal `api_key=` in TOML rejected, TOML errors stripped to line number,
-  provider errors sanitized, log filter `musadesk`-only, no log file.
+  provider errors sanitized, log filter `alydeskai`-only, no log file.
 - Single chokepoint owner `submit` → `classify`; review mechanics (matching
   review_id, timeout discards, drift recheck, Reviewing blocks submissions,
   agent cannot click its own Confirm); physical takeover + double-Escape;
@@ -256,8 +256,8 @@ with screenshot withholding in the models layer. Provider keys host-bound to
 canonical endpoints; custom endpoint with a key requires
 `allow_custom_endpoint_with_key = true`; https/wss required off-loopback;
 `api_key_env` restricted to `*_API_KEY`; startup/doctor data disclosure.
-Installers no longer fetch upstream (MUSADESK_BASE_URL required, HTTPS only);
-release binary name fixed to musadesk(.exe); translated READMEs/skill carry a
+Installers no longer fetch upstream (ALYDESKAI_BASE_URL required, HTTPS only);
+release binary name fixed to alydeskai(.exe); translated READMEs/skill carry a
 fork warning banner.
 
 Still open: grounded element-identity gating (point clicks confirm blind to
@@ -267,7 +267,7 @@ engine auth (M4), lock-screen/elevation awareness (M5), supply-chain
 hardening (M6), Windows code signing, review-prompt localization (M7).
 Supervised use only until a Windows 11 test with the owner present passes.
 
-## Appendix — MusaDesk Gemini relay audit (2026-12-18)
+## Appendix — AlyDeskAi Gemini relay audit (2026-12-18)
 
 The remote relay (`relay/relay.py` + `src/relay.rs` + MCP/gate
 integration) was audited before any deployment or live Gemini use.

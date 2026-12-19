@@ -33,7 +33,8 @@ pub(super) async fn execute(
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
             let before = work.before().await?;
             let started_at = Instant::now();
-            work.wait(native::launch(&intent, &target)).await?;
+            work.wait(native::launch(&intent, &target, work.owner_approved))
+                .await?;
             Receipt {
                 observation_id: before.observation_id,
                 started_at,

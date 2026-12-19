@@ -1,4 +1,4 @@
-> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+> **AlyDeskAi fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; AlyDeskAi has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
 
 <div align="center">
 
@@ -122,7 +122,7 @@ deskdive bench --output runs/local --json
 
 ### 모델 연결 및 실행
 
-1. git 저장소 바깥의 로컬 경로에 API 키를 보관합니다(로컬 `Ollama` + [`musadesk.example.toml`](../../musadesk.example.toml)을 쓸 때는 이 단계를 건너뛰어도 됩니다).
+1. git 저장소 바깥의 로컬 경로에 API 키를 보관합니다(로컬 `Ollama` + [`alydeskai.example.toml`](../../alydeskai.example.toml)을 쓸 때는 이 단계를 건너뛰어도 됩니다).
 
    ```sh
    mkdir -p ~/.config/deskdive && chmod 700 ~/.config/deskdive
@@ -140,7 +140,7 @@ deskdive bench --output runs/local --json
    deskdive run --text-only --prompt "Describe the active window."
 
    # 명시적 TOML 라우팅 (Ollama, DeepSeek fast/reason, 로컬 GPU 워커 또는 게이트웨이)
-   musadesk run --config musadesk.example.toml
+   alydeskai run --config alydeskai.example.toml
    ```
 
 ---
@@ -152,7 +152,7 @@ DeskDive 기본 런타임(`motor = "direct"`, `verify = "os"`)은 **CUDA 의존�
 
 | 용도 | 권장 조합 | Skydive(월 `$100~$500`) 대비 비용 | 필요한 환경 변수 / 설정 |
 | --- | --- | --- | --- |
-| **무료 완전 오프라인** | 로컬 `Ollama` + 로컬 Whisper(`openai-transcribe`) + `direct` / `os` | **$0** (내 장비에서 실행, CUDA 불필요) | [`musadesk.example.toml`](../../musadesk.example.toml)의 `[profiles.*]`를 `127.0.0.1`로 지정 (로컬 키 불필요) |
+| **무료 완전 오프라인** | 로컬 `Ollama` + 로컬 Whisper(`openai-transcribe`) + `direct` / `os` | **$0** (내 장비에서 실행, CUDA 불필요) | [`alydeskai.example.toml`](../../alydeskai.example.toml)의 `[profiles.*]`를 `127.0.0.1`로 지정 (로컬 키 불필요) |
 | **저비용 일상 작업** | `DeepSeek`(`deepseek-chat` fast 또는 low reasoning) + `direct` / `os` | 일반적인 사용 기준 **시간당 수 센트** 수준 종량제 | `DEEPSEEK_API_KEY` |
 | **실시간 음성 + 화면** | `Gemini 4 Live`(`models/gemini-4-live`) + `passthrough` | 라이브 세션 활성 중 **분당 API 과금** | `GEMINI_API_KEY` |
 | **고속 로컬 GPU** | `Dexter-1-0.8B`(`24.83 ms` 포인터) + `VLX-Decide-1.0-2B` | API 비용 **$0** (VRAM 약 `3.1 GiB` / `5.7 GiB`) | 선택적 [`engine/dexter`](../../engine/dexter) 및 [`engine/vlx`](../../engine/vlx) (클라우드 플래너용 `OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY`) |
@@ -211,7 +211,7 @@ DeskDive 기본 런타임(`motor = "direct"`, `verify = "os"`)은 **CUDA 의존�
 
 ![캡처, 플래너/라우터, 안전 게이트, 로컬 실행기로 구성된 DeskDive 4단계 루프](../../assets/deskdive-how-it-works.png)
 
-기존 스크린샷 루프는 클릭할 때마다 클라우드 응답을 기다리며 멈춥니다. DeskDive는 모델 라우팅을 [`musadesk.example.toml`](../../musadesk.example.toml)에서 자유롭게 교체할 수 있게 두면서 화면 캡처, OS 창 포커스 확인, 안전 게이트를 모두 Rust 로컬 스레드에서 처리합니다.
+기존 스크린샷 루프는 클릭할 때마다 클라우드 응답을 기다리며 멈춥니다. DeskDive는 모델 라우팅을 [`alydeskai.example.toml`](../../alydeskai.example.toml)에서 자유롭게 교체할 수 있게 두면서 화면 캡처, OS 창 포커스 확인, 안전 게이트를 모두 Rust 로컬 스레드에서 처리합니다.
 
 ---
 

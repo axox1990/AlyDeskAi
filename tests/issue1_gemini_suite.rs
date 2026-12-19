@@ -4,12 +4,7 @@ pub mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use futures::{
-    SinkExt, StreamExt,
-    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
-};
-use musadesk::{
+use alydeskai::{
     control::{
         Action, ControlHandle, ResultMsg, SessionEvent, SessionState, Update, start_control,
     },
@@ -18,6 +13,11 @@ use musadesk::{
         Brain, BrainEvent, BrainInput, Ctx, ModelBundle, ModelCapabilities, ModelError,
         ProfileConfig, Target, aggregate, brain, speech,
     },
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{
+    SinkExt, StreamExt,
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -899,6 +899,8 @@ async fn open_raw(
 
 #[tokio::test]
 async fn live_promise_without_tool_call_is_nudged_then_acts_and_resumes_next_turn() {
+    // Session memory ships frozen OFF; enable it to cover the path.
+    alydeskai::features::override_session_memory_for_tests(true);
     let (listener, brain) = adapter().await;
     let (mut socket, setup, input, mut events) = open_raw(&listener, &brain).await;
     // Tools are declared BLOCKING with JSON Schema, resumption requested.
@@ -1002,6 +1004,8 @@ async fn live_promise_without_tool_call_is_nudged_then_acts_and_resumes_next_tur
 
 #[tokio::test]
 async fn live_without_resumption_handle_replays_local_transcript() {
+    // Session memory ships frozen OFF; enable it to cover the path.
+    alydeskai::features::override_session_memory_for_tests(true);
     let (listener, brain) = adapter().await;
     let (mut socket, _setup, input, mut events) = open_raw(&listener, &brain).await;
     input

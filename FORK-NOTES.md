@@ -75,45 +75,48 @@ Prerequisites: Rust 1.89+ (`rustup`, MSVC toolchain) and Visual Studio
 Build Tools (C++ workload).
 
 ```powershell
-git clone <your-fork-url> deskdive
-cd deskdive
+git clone <your-fork-url> alydeskai
+cd alydeskai
 cargo build --release --locked
-.\target\release\deskdive.exe --help
+.\target\release\alydeskai.exe --help
 ```
 
-Configure a model profile in `deskdive.toml` (see
-`musadesk.example.toml`): a cloud vision model for practical speed,
+Configure a model profile in `alydeskai.toml` (see
+`alydeskai.example.toml`): a cloud vision model for practical speed,
 or Ollama on `127.0.0.1:11434` for fully local (slow) operation.
-API keys go in environment variables or `~/.config/deskdive/env`,
-never in the repo. First run: keep a hand on the mouse — moving it
-takes control back instantly, double-Escape stops the session, and
-destructive actions pause for an on-screen Confirm.
+API keys are entered on the first-run setup screen (or ⚙ Settings in
+the bubble) and stored in Windows Credential Manager; environment
+variables and the legacy env files are still read, never the repo.
+First run: local commands execute directly, irreversible actions
+(delete/send/pay/shell/banks/password managers) pause for one-tap
+Confirm, double-Escape stops the session, and remote/phone control
+stays confirm-all.
 
-## Rename to MusaDesk (2026-12-18)
-- Project renamed **MusaDesk**: Cargo package, library and binary are now
-  `musadesk` (`musadesk run/doctor/mcp/bench`). README title updated with
+## Rename to AlyDeskAi (2026-12-19)
+- Project renamed **AlyDeskAi**: Cargo package, library and binary are now
+  `alydeskai` (`alydeskai run/doctor/mcp/bench`). README title updated with
   top credit: based on DeskDive by lymvista
   (https://github.com/lymvista/DeskDive), with thanks; goal is a much
   higher level on Windows 11 — fast human-like mouse/keyboard, strong AI
   reaction. MIT/Apache licenses, NOTICE and original copyright untouched.
-- Backward compatibility: `~/.config/musadesk/env` is read first with
-  legacy `~/.config/deskdive/env` fallback; `MUSADESK_SESSION` preferred
+- Backward compatibility: `~/.config/alydeskai/env` is read first with
+  legacy `~/.config/deskdive/env` fallback; `ALYDESKAI_SESSION` preferred
   with legacy `DESKDIVE_SESSION` accepted; remembered session writes to
-  `~/.config/musadesk/session`, legacy path still read. New
-  `musadesk.example.toml`; old example removed in favour of `musadesk.example.toml`.
+  `~/.config/alydeskai/session`, legacy path still read. New
+  `alydeskai.example.toml`; old example removed in favour of `alydeskai.example.toml`.
 - Internal identifiers (X11 atoms, KWin desktop file, env vars passed to
   child processes, upstream links/assets) intentionally left unchanged
   where renaming would break compatibility or attribution.
 
-## PC relay client mode (`musadesk relay`, 2026-12-18)
+## PC relay client mode (`alydeskai relay`, 2026-12-18)
 
-- `musadesk relay --url https://…` dials **out** to a relay over HTTPS
+- `alydeskai relay --url https://…` dials **out** to a relay over HTTPS
   only (plain HTTP refused except to localhost for development; redirects
   refused so the device secret cannot be bounced to another origin). No
   listening socket is opened on the PC.
 - First run shows a prominent pairing code for the owner to approve;
   `device_id`/`device_secret`/`url` persist in
-  `~/.config/musadesk/relay.json` (0600 on Unix, atomic write; the secret
+  `~/.config/alydeskai/relay.json` (0600 on Unix, atomic write; the secret
   is never logged). Re-running without `--url` reuses the persisted relay;
   pointing at a different host mints a fresh identity so the old secret is
   never sent to a new server.
@@ -153,7 +156,7 @@ destructive actions pause for an on-screen Confirm.
 
 ## Arabic / RTL console output on Windows
 
-- MusaDesk sets the Windows console input/output code pages to UTF-8
+- AlyDeskAi sets the Windows console input/output code pages to UTF-8
   (65001) at startup, so Arabic text is not mangled by a legacy OEM code
   page. This is a no-op on Linux/macOS and when no console is attached.
 - **Remaining limitation:** code page ≠ rendering. Legacy conhost and
@@ -164,3 +167,22 @@ destructive actions pause for an on-screen Confirm.
   display. We deliberately do not apply visual-order reversal hacks: they
   corrupt copy/paste and any redirected log file. Pairing codes and audit
   lines are Latin/digits and are unaffected either way.
+
+## Freeze + safety + installer (2026-12-19, owner-approved)
+- Session memory/resumption and provider failover are frozen OFF behind
+  `ALYDESKAI_ENABLE_SESSION_MEMORY` / `ALYDESKAI_ENABLE_PROVIDER_FAILOVER`
+  until basic control is proven live (Excel A1=99). Diagnostics log and
+  the Arabic floating GUI stay on, decoupled from the execution loop.
+- Safety model: local owner commands execute directly; screen content
+  is never an instruction; irreversible actions need one-tap
+  confirmation even locally; remote/phone stays confirm-all; the
+  owner's deliberate stop is final.
+- First-run API-key setup screen (Gemini/NVIDIA/DeepSeek/OpenAI/custom,
+  test-key before save, default + voice provider) reused from the
+  bubble's ⚙ Settings; keys in Windows Credential Manager with one-time
+  migration from the legacy env file.
+- Per-user Inno Setup installer (`installer/alydeskai.iss`, no admin,
+  default `%LOCALAPPDATA%\AlyDeskAi`); uninstall asks before removing
+  keys/settings. Unsigned: SmartScreen will warn until code signing.
+- GitHub repo rename (MusaDesk -> AlyDeskAi) is pending the owner's
+  go-ahead; old URLs in docs still point at the current repo.

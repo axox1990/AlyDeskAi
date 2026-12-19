@@ -23,24 +23,24 @@ jobs:
           # Pin Linux runners: the build host's glibc is the oldest glibc the binary runs on.
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            archive: musadesk-x86_64-unknown-linux-gnu.tar.gz
-            bin: musadesk
+            archive: alydeskai-x86_64-unknown-linux-gnu.tar.gz
+            bin: alydeskai
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            archive: musadesk-aarch64-unknown-linux-gnu.tar.gz
-            bin: musadesk
+            archive: alydeskai-aarch64-unknown-linux-gnu.tar.gz
+            bin: alydeskai
           - os: macos-latest
             target: aarch64-apple-darwin
-            archive: musadesk-aarch64-apple-darwin.tar.gz
-            bin: musadesk
+            archive: alydeskai-aarch64-apple-darwin.tar.gz
+            bin: alydeskai
           - os: macos-latest
             target: x86_64-apple-darwin
-            archive: musadesk-x86_64-apple-darwin.tar.gz
-            bin: musadesk
+            archive: alydeskai-x86_64-apple-darwin.tar.gz
+            bin: alydeskai
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            archive: musadesk-x86_64-pc-windows-msvc.zip
-            bin: musadesk.exe
+            archive: alydeskai-x86_64-pc-windows-msvc.zip
+            bin: alydeskai.exe
 
     steps:
       - uses: actions/checkout@v4
@@ -75,15 +75,41 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
           Compress-Archive -Path "dist/${{ matrix.bin }}" -DestinationPath "${{ matrix.archive }}"
 
+      - name: Build Windows installer (Inno Setup, per-user, no admin)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          & $iscc "/DAppVersion=$version" /DSourceDir=dist installer\alydeskai.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item dist\alydeskai-setup-x86_64.exe
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ matrix.archive }}
 
+      - name: Attest installer provenance
+        if: runner.os == 'Windows'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/alydeskai-setup-x86_64.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            ${{ matrix.archive }}
+            dist/alydeskai-setup-x86_64.exe
+        if: runner.os == 'Windows'
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: ${{ matrix.archive }}
+        if: runner.os != 'Windows'
 
   publish:
     needs: build
@@ -100,13 +126,13 @@ jobs:
       - name: Compute SHA256SUMS
         run: |
           cd artifacts
-          sha256sum musadesk-* > SHA256SUMS
+          sha256sum alydeskai-* > SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/musadesk-*
+            artifacts/alydeskai-*
             artifacts/SHA256SUMS
           generate_release_notes: true
           prerelease: false

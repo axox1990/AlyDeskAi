@@ -384,7 +384,7 @@ impl Owner {
                     self.approved.insert(key);
                 }
                 self.note_typed(&update);
-                self.execute(update, reply);
+                self.execute(update, reply, true);
                 return;
             }
             Ok(Gate::Block(reason)) => Ok(ResultMsg::Failed(reason)),

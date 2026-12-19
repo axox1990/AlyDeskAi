@@ -1,12 +1,7 @@
 #[path = "models_motor_fixtures.rs"]
 pub mod fixture;
 
-use futures::{
-    FutureExt, StreamExt,
-    future::BoxFuture,
-    stream::{self, BoxStream},
-};
-use musadesk::{
+use alydeskai::{
     bench,
     desktop::{
         Capabilities, CaptureRequest, DesktopBackend, DesktopError, InputEvent, Observation,
@@ -16,6 +11,11 @@ use musadesk::{
         Brain, BrainEvent, BrainInput, Check, Ctx, Input, ModelBundle, ModelCapabilities,
         ModelError, OsPredicate, Output, Pcm, Speech, SpeechEvent, Verdict, motor, verify,
     },
+};
+use futures::{
+    FutureExt, StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
 };
 use std::{
     path::Path,
@@ -114,7 +114,7 @@ async fn os_predicates_short_circuit_without_network_and_require_real_evidence()
 
 #[tokio::test]
 async fn pixel_change_hashes_only_the_requested_desktop_roi_and_requires_stable_geometry() {
-    let roi = musadesk::desktop::Rect {
+    let roi = alydeskai::desktop::Rect {
         x: -150,
         y: 70,
         width: 101,
@@ -582,7 +582,7 @@ async fn named_grounder_comparison_reuses_a_real_frame_and_keeps_results_separat
         grounders: &[("one", &*a), ("two", &*b)],
         targets: &[bench::GroundingCase {
             query: "Left edge".into(),
-            expected: musadesk::desktop::NormPoint { x: 0., y: 0.5 },
+            expected: alydeskai::desktop::NormPoint { x: 0., y: 0.5 },
             tolerance_px: 1.,
         }],
     };
@@ -612,7 +612,7 @@ async fn invalid_ground_truth_is_rejected_before_capturing_or_writing_reports() 
     let desktop = TestDesktop::default();
     let bad = bench::GroundingCase {
         query: "Line".into(),
-        expected: musadesk::desktop::NormPoint { x: 1., y: 0.2 },
+        expected: alydeskai::desktop::NormPoint { x: 1., y: 0.2 },
         tolerance_px: f64::NAN,
     };
     let options = bench::BenchOptions {

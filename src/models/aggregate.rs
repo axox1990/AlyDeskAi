@@ -147,7 +147,7 @@ async fn observation(policy: &ScopePolicy, o: Observation) -> Result<Value, Mode
             "observation_id":o.observation_id, "bounds":o.bounds, "monitors":o.monitors,
             "active_window":null, "pointer":o.pointer, "jpeg":"",
             "blocked":true,
-            "note":"Screenshot withheld by MusaDesk scope policy: blocked app active."
+            "note":"Screenshot withheld by AlyDeskAi scope policy: blocked app active."
         }));
     }
     let image = jpeg(o.frame, u32::MAX).await?;

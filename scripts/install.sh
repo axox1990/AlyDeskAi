@@ -1,27 +1,27 @@
 #!/bin/sh
 set -eu
 
-# MusaDesk has no published releases yet, and this installer must never
+# AlyDeskAi has no published releases yet, and this installer must never
 # silently fetch the upstream DeskDive binary (security audit H7).
 # Until fork releases exist, build from this fork:
 #   cargo build --release --locked
-#   ./target/release/musadesk doctor
-# Once MusaDesk releases exist, point MUSADESK_BASE_URL at the HTTPS base
-# URL of a MusaDesk release you trust, e.g.
-#   MUSADESK_BASE_URL=https://github.com/axox1990/MusaDesk/releases/download/v0.1.0 sh install.sh
+#   ./target/release/alydeskai doctor
+# Once AlyDeskAi releases exist, point ALYDESKAI_BASE_URL at the HTTPS base
+# URL of a AlyDeskAi release you trust, e.g.
+#   ALYDESKAI_BASE_URL=https://github.com/axox1990/MusaDesk/releases/download/v0.1.0 sh install.sh
 fail() {
-    printf 'MusaDesk: %s\n' "$1" >&2
+    printf 'AlyDeskAi: %s\n' "$1" >&2
     exit 1
 }
 
-base=${MUSADESK_BASE_URL:-}
-[ -n "$base" ] || fail 'MUSADESK_BASE_URL is not set. MusaDesk has no published releases yet; build from this fork with: cargo build --release --locked'
+base=${ALYDESKAI_BASE_URL:-${MUSADESK_BASE_URL:-}}
+[ -n "$base" ] || fail 'ALYDESKAI_BASE_URL is not set. AlyDeskAi has no published releases yet; build from this fork with: cargo build --release --locked'
 case "$base" in
     https://*) ;;
-    *) fail 'MUSADESK_BASE_URL must be an https:// URL; refusing to download over plaintext.' ;;
+    *) fail 'ALYDESKAI_BASE_URL must be an https:// URL; refusing to download over plaintext.' ;;
 esac
 base=${base%/}
-bin=${MUSADESK_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}
+bin=${ALYDESKAI_INSTALL_DIR:-${MUSADESK_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}}
 
 case "$(uname -s)" in
     Linux) platform=unknown-linux-gnu ;;
@@ -33,11 +33,11 @@ case "$(uname -m)" in
     arm64|aarch64) arch=aarch64 ;;
     *) fail "Unsupported architecture: $(uname -m)" ;;
 esac
-asset=musadesk-$arch-$platform.tar.gz
+asset=alydeskai-$arch-$platform.tar.gz
 mkdir -p "$bin"
 bin=$(CDPATH='' cd "$bin" && pwd)
-[ ! -d "$bin/musadesk" ] || fail "$bin/musadesk is a directory"
-stage=$(mktemp -d "$bin/.musadesk.XXXXXXXX")
+[ ! -d "$bin/alydeskai" ] || fail "$bin/alydeskai is a directory"
+stage=$(mktemp -d "$bin/.alydeskai.XXXXXXXX")
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
 
@@ -49,13 +49,13 @@ fetch() {
     elif command -v wget >/dev/null 2>&1; then
         wget --https-only -O "$stage/$1" "$url"
     else
-        fail 'Install curl or wget to download MusaDesk.'
+        fail 'Install curl or wget to download AlyDeskAi.'
     fi
 }
 
 # No source-build fallback: building unpinned HEAD of some other repo is
 # exactly what audit H7 flagged. A failed download is a failed install.
-fetch "$asset" || fail "Could not download $asset from MUSADESK_BASE_URL."
+fetch "$asset" || fail "Could not download $asset from ALYDESKAI_BASE_URL."
 fetch SHA256SUMS || fail 'Could not download SHA256SUMS.'
 expected=$(awk -v name="$asset" '
     { sub(/\r$/, ""); sub(/^\*/, "", $2); sub(/^\.\//, "", $2) }
@@ -73,14 +73,14 @@ fi
 printf 'SHA256 verified: %s\n' "$asset"
 # Extract only the binary, whether at the root or in a release directory.
 tar -tzf "$stage/$asset" >"$stage/contents"
-entry=$(awk -F/ '$NF == "musadesk" { n++; file=$0 } END { if (n != 1) exit 1; print file }' "$stage/contents") ||
-    fail "Expected one musadesk executable in $asset."
-tar -xOzf "$stage/$asset" -- "$entry" >"$stage/musadesk"
+entry=$(awk -F/ '$NF == "alydeskai" { n++; file=$0 } END { if (n != 1) exit 1; print file }' "$stage/contents") ||
+    fail "Expected one alydeskai executable in $asset."
+tar -xOzf "$stage/$asset" -- "$entry" >"$stage/alydeskai"
 
-[ -s "$stage/musadesk" ] || fail 'The downloaded executable is empty.'
-chmod 755 "$stage/musadesk"
-mv -f "$stage/musadesk" "$bin/musadesk"
-printf 'Installed %s/musadesk\n' "$bin"
+[ -s "$stage/alydeskai" ] || fail 'The downloaded executable is empty.'
+chmod 755 "$stage/alydeskai"
+mv -f "$stage/alydeskai" "$bin/alydeskai"
+printf 'Installed %s/alydeskai\n' "$bin"
 case ":${PATH:-}:" in
     *":$bin:"*) ;;
     *)
@@ -88,4 +88,4 @@ case ":${PATH:-}:" in
         printf "Install directory is not on PATH. Run:\nexport PATH='%s':\$PATH\n" "$quoted" >&2
         ;;
 esac
-printf 'Next step: musadesk doctor\n'
+printf 'Next step: alydeskai doctor\n'

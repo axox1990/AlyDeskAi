@@ -3,7 +3,7 @@ name: deskdive
 description: Install DeskDive, check desktop and model readiness, and wire DeskDive MCP tools into Claude Code, Codex, Cursor, or OpenCode without changing existing provider settings.
 ---
 
-> **MusaDesk fork notice:** Inherited from upstream DeskDive. Do not download/install upstream binaries; build MusaDesk from this fork (`cargo build --release --locked`) and use the `musadesk` binary. Headless requires `--headless-i-understand-the-risk`; MCP has no session_resume.
+> **AlyDeskAi fork notice:** Inherited from upstream DeskDive. Do not download/install upstream binaries; build AlyDeskAi from this fork (`cargo build --release --locked`) and use the `alydeskai` binary. Headless requires `--headless-i-understand-the-risk`; MCP has no session_resume.
 
 # DeskDive Setup and MCP Integration
 
@@ -61,7 +61,7 @@ Rules when editing host configs:
 
 - Interactive voice + screen session (uses Gemini Live if `GEMINI_API_KEY` is set): `deskdive run`
 - Typed session without audio (uses DeepSeek if `DEEPSEEK_API_KEY` is set): `deskdive run --text-only`
-- Custom model routes (including DeepSeek reasoning, local actions, or gateway routing): `musadesk run --config musadesk.example.toml`
+- Custom model routes (including DeepSeek reasoning, local actions, or gateway routing): `alydeskai run --config alydeskai.example.toml`
 - Capture and model benchmarks: `deskdive bench --output runs/bench --json`
 
 DeskDive pauses immediately when physical mouse or keyboard input crosses the deadband, stops on double-Escape or clicking `Stop`, and blocks destructive actions (`Confirm action?`) until a user clicks `Confirm` on the desktop overlay.

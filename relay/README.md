@@ -1,19 +1,19 @@
-# MusaDesk Relay — remote MCP for a PC behind NAT
+# AlyDeskAi Relay — remote MCP for a PC behind NAT
 
 A dependency-free Python 3.12 (stdlib only) relay that lets a remote MCP
 client which only speaks **Streamable HTTP + OAuth 2.1** — e.g. a Gemini
-Custom connector — drive a MusaDesk PC that cannot accept inbound
+Custom connector — drive a AlyDeskAi PC that cannot accept inbound
 connections. The PC polls the relay outbound over HTTPS; no port is opened
 on the PC or the home router.
 
 ```
-Gemini ──HTTPS──▶ relay (public host) ◀──HTTPS long-poll── MusaDesk PC
+Gemini ──HTTPS──▶ relay (public host) ◀──HTTPS long-poll── AlyDeskAi PC
         OAuth 2.1 + POST /mcp            /pc/poll, /pc/respond
 ```
 
 The relay answers MCP `initialize`/`ping` itself and forwards only
 `tools/list` and `tools/call` to the paired PC. The PC-side agent owns the
-local MCP session (including MusaDesk's observe-envelope fencing); the
+local MCP session (including AlyDeskAi's observe-envelope fencing); the
 relay never fabricates envelopes or tool results.
 
 > ⚠️ This component has **not been deployed or tested against a live
@@ -21,9 +21,9 @@ relay never fabricates envelopes or tool results.
 > (2026-12-18, see [SECURITY.md](SECURITY.md)): by default the PC asks
 > the owner to confirm **every** relayed screenshot and action on its
 > HUD, so a compromised relay or prompt-injected model cannot observe
-> or act silently. `musadesk relay --relay-allow-ungated` opts out of
-> that (gate-only confirmation) for controlling the PC while away. The PC-side poller is implemented in MusaDesk
-> (`musadesk relay`, `src/relay.rs`) and the pair was verified end-to-end
+> or act silently. `alydeskai relay --relay-allow-ungated` opts out of
+> that (gate-only confirmation) for controlling the PC while away. The PC-side poller is implemented in AlyDeskAi
+> (`alydeskai relay`, `src/relay.rs`) and the pair was verified end-to-end
 > locally on loopback (owner approval, OAuth DCR + PKCE as a simulated
 > Gemini, `tools/list` and `tools/call session_status` through the relay
 > to the real client, including a client restart). Re-check Gemini's
@@ -76,17 +76,17 @@ relay never fabricates envelopes or tool results.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `MUSADESK_RELAY_OWNER_PASSWORD_HASH` | yes* | Owner password as `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. Generate with `python3 relay.py hash-password`. Startup **refuses** weak hashes: at least 600,000 iterations, a 16+ byte salt and a 32–64 byte derived key — regenerate older hashes. |
-| `MUSADESK_RELAY_OWNER_PASSWORD` | dev only | Plain-text owner password for local development only. Refused at startup when binding a non-loopback host or serving a non-loopback public URL; use the hash form for any real deployment. |
-| `MUSADESK_RELAY_OWNER_USERNAME` | no | Login username (default `owner`). Single owner only. |
-| `MUSADESK_RELAY_PUBLIC_URL` | **required** off loopback | Public base URL, e.g. `https://relay.example.com`. Used as OAuth issuer and in discovery documents. **Required** (and must be a non-loopback `https://` URL) whenever the relay binds a non-loopback host or trusts a proxy — otherwise the issuer would be derived from the attacker-controlled `Host` header, so startup refuses. Only a loopback-only dev relay may omit it. |
-| `MUSADESK_RELAY_HOST` / `MUSADESK_RELAY_PORT` (or `PORT`) | no | Bind address (default `127.0.0.1:8080`, loopback only; set `MUSADESK_RELAY_HOST=0.0.0.0` explicitly to listen on all interfaces, e.g. inside a container behind a reverse proxy). |
-| `MUSADESK_RELAY_STATE_FILE` | no | State JSON path (default `./relay-state.json`). Put it on a persistent volume. |
-| `MUSADESK_RELAY_AUDIT_FILE` | no | Audit JSONL path (default `./relay-audit.jsonl`). |
-| `MUSADESK_RELAY_TRUST_PROXY` | no | `1` to honour `X-Forwarded-Proto`/`X-Forwarded-For` — but only when the connecting peer is loopback or listed in `MUSADESK_RELAY_TRUSTED_PROXIES` (below). A directly-connected client cannot spoof its IP past the rate limits. |
-| `MUSADESK_RELAY_TRUSTED_PROXIES` | behind a non-loopback proxy | Comma-separated IPs/CIDRs allowed to supply forwarded headers, e.g. your reverse-proxy container subnet (`172.30.99.0/24` in the shipped compose file). The `X-Forwarded-For` chain is walked right-to-left skipping trusted hops, so client-prepended entries are ignored. Invalid entries refuse startup. |
-| `MUSADESK_RELAY_INSECURE_COOKIES` | dev only | `1` drops the cookie `Secure` attribute for plain-HTTP local testing. Refused at startup off loopback / behind a proxy / with a public URL. |
-| `MUSADESK_RELAY_COMMAND_TIMEOUT` | no | Seconds to wait for the PC to answer a tool call (default 30). |
+| `ALYDESKAI_RELAY_OWNER_PASSWORD_HASH` | yes* | Owner password as `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. Generate with `python3 relay.py hash-password`. Startup **refuses** weak hashes: at least 600,000 iterations, a 16+ byte salt and a 32–64 byte derived key — regenerate older hashes. |
+| `ALYDESKAI_RELAY_OWNER_PASSWORD` | dev only | Plain-text owner password for local development only. Refused at startup when binding a non-loopback host or serving a non-loopback public URL; use the hash form for any real deployment. |
+| `ALYDESKAI_RELAY_OWNER_USERNAME` | no | Login username (default `owner`). Single owner only. |
+| `ALYDESKAI_RELAY_PUBLIC_URL` | **required** off loopback | Public base URL, e.g. `https://relay.example.com`. Used as OAuth issuer and in discovery documents. **Required** (and must be a non-loopback `https://` URL) whenever the relay binds a non-loopback host or trusts a proxy — otherwise the issuer would be derived from the attacker-controlled `Host` header, so startup refuses. Only a loopback-only dev relay may omit it. |
+| `ALYDESKAI_RELAY_HOST` / `ALYDESKAI_RELAY_PORT` (or `PORT`) | no | Bind address (default `127.0.0.1:8080`, loopback only; set `ALYDESKAI_RELAY_HOST=0.0.0.0` explicitly to listen on all interfaces, e.g. inside a container behind a reverse proxy). |
+| `ALYDESKAI_RELAY_STATE_FILE` | no | State JSON path (default `./relay-state.json`). Put it on a persistent volume. |
+| `ALYDESKAI_RELAY_AUDIT_FILE` | no | Audit JSONL path (default `./relay-audit.jsonl`). |
+| `ALYDESKAI_RELAY_TRUST_PROXY` | no | `1` to honour `X-Forwarded-Proto`/`X-Forwarded-For` — but only when the connecting peer is loopback or listed in `ALYDESKAI_RELAY_TRUSTED_PROXIES` (below). A directly-connected client cannot spoof its IP past the rate limits. |
+| `ALYDESKAI_RELAY_TRUSTED_PROXIES` | behind a non-loopback proxy | Comma-separated IPs/CIDRs allowed to supply forwarded headers, e.g. your reverse-proxy container subnet (`172.30.99.0/24` in the shipped compose file). The `X-Forwarded-For` chain is walked right-to-left skipping trusted hops, so client-prepended entries are ignored. Invalid entries refuse startup. |
+| `ALYDESKAI_RELAY_INSECURE_COOKIES` | dev only | `1` drops the cookie `Secure` attribute for plain-HTTP local testing. Refused at startup off loopback / behind a proxy / with a public URL. |
+| `ALYDESKAI_RELAY_COMMAND_TIMEOUT` | no | Seconds to wait for the PC to answer a tool call (default 30). |
 
 \* Exactly one of the two password variables must be set.
 
@@ -96,8 +96,8 @@ Locally (development):
 
 ```sh
 cd relay
-MUSADESK_RELAY_OWNER_PASSWORD='choose-a-long-one' \
-MUSADESK_RELAY_INSECURE_COOKIES=1 \
+ALYDESKAI_RELAY_OWNER_PASSWORD='choose-a-long-one' \
+ALYDESKAI_RELAY_INSECURE_COOKIES=1 \
 python3 relay.py serve
 ```
 
@@ -107,17 +107,17 @@ HTTPS URL and a persistent volume for the state file):
 ```sh
 cd relay
 python3 relay.py hash-password          # prints the env line to use
-docker build -t musadesk-relay .
-docker run -d --name musadesk-relay \
+docker build -t alydeskai-relay .
+docker run -d --name alydeskai-relay \
   -p 127.0.0.1:8080:8080 \
-  -v musadesk-relay-data:/data \
-  -e MUSADESK_RELAY_OWNER_PASSWORD_HASH='pbkdf2_sha256$...' \
-  -e MUSADESK_RELAY_PUBLIC_URL='https://relay.example.com' \
-  -e MUSADESK_RELAY_TRUST_PROXY=1 \
-  musadesk-relay
+  -v alydeskai-relay-data:/data \
+  -e ALYDESKAI_RELAY_OWNER_PASSWORD_HASH='pbkdf2_sha256$...' \
+  -e ALYDESKAI_RELAY_PUBLIC_URL='https://relay.example.com' \
+  -e ALYDESKAI_RELAY_TRUST_PROXY=1 \
+  alydeskai-relay
 # (Published on 127.0.0.1 only, so the proxy peer is loopback and is
 # trusted automatically. If your proxy connects from another container
-# or host, also set MUSADESK_RELAY_TRUSTED_PROXIES to its IP/subnet —
+# or host, also set ALYDESKAI_RELAY_TRUSTED_PROXIES to its IP/subnet —
 # the shipped docker-compose.yml does this for its Caddy network.)
 ```
 
@@ -126,7 +126,7 @@ one command once DNS for your domain points at the host:
 
 ```sh
 cd relay
-cp .env.example .env   # set RELAY_DOMAIN + MUSADESK_RELAY_OWNER_PASSWORD_HASH
+cp .env.example .env   # set RELAY_DOMAIN + ALYDESKAI_RELAY_OWNER_PASSWORD_HASH
 docker compose up -d
 ```
 
@@ -156,7 +156,7 @@ ephemeral, expect to re-pair and re-authorize after every restart.
 
 Exact menu names change; the shape is:
 
-1. Deploy the relay behind HTTPS and set `MUSADESK_RELAY_PUBLIC_URL` to
+1. Deploy the relay behind HTTPS and set `ALYDESKAI_RELAY_PUBLIC_URL` to
    that origin.
 2. Pair the PC first (below) so `tools/list` has something to answer.
 3. In Gemini's connector/MCP settings, add a custom connector pointing at
@@ -178,11 +178,11 @@ manually: `POST /register` with `"token_endpoint_auth_method":
 connector UI supports discovery + dynamic registration must be confirmed
 against the live product — this has not been verified yet.)
 
-## PC-side contract (implemented by `musadesk relay`)
+## PC-side contract (implemented by `alydeskai relay`)
 
 1. Generate a device secret once and store it locally with the same care
-   as a password (≥32 chars enforced; MusaDesk generates 64 hex chars and
-   persists it in `~/.config/musadesk/relay.json`, mode 0600).
+   as a password (≥32 chars enforced; AlyDeskAi generates 64 hex chars and
+   persists it in `~/.config/alydeskai/relay.json`, mode 0600).
 2. `POST /pc/pair/start` `{"device_id": "...", "device_secret": "...",
    "device_name": "..."}` → show `pairing_code` to the user, who approves
    it at `https://relay.example.com/pair`. Poll `POST /pc/pair/status`
@@ -192,7 +192,7 @@ against the live product — this has not been verified yet.)
    again. `200` returns `{"command": {"command_id", "nonce", "method",
    "params", "expires_at"}}`.
 4. Execute `method` (`tools/list` or `tools/call`) against the local
-   MusaDesk MCP session and answer promptly:
+   AlyDeskAi MCP session and answer promptly:
    `POST /pc/respond` (same auth headers) with
    `{"command_id", "nonce", "result": <JSON-RPC result>}` or
    `{"command_id", "nonce", "error": {"code": <int>, "message": "..."}}`.

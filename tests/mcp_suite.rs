@@ -3,14 +3,14 @@ pub mod support;
 
 use std::sync::Arc;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use musadesk::{
+use alydeskai::{
     control::{ControlHandle, SessionState},
     desktop::{InputKind, Primitive},
     mcp::{McpOrigin, serve_rw, serve_rw_with_origin},
     overlay::PillState,
     ui_copy::ERR_MCP_BLOCKED,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use support::*;
 
@@ -80,7 +80,7 @@ fn call(id: i64, name: &str, arguments: Value) -> Value {
 struct Client {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
-    task: tokio::task::JoinHandle<Result<(), musadesk::mcp::McpError>>,
+    task: tokio::task::JoinHandle<Result<(), alydeskai::mcp::McpError>>,
     next_id: i64,
 }
 
@@ -289,7 +289,7 @@ async fn deliberate_pause_and_emergency_lock_reject_desktop_tools_and_mcp_cannot
     assert_eq!(acted["result"]["structuredContent"]["status"], "executed");
     // Normal physical use never pauses a session.
     io.physical(InputKind::Button {
-        button: musadesk::desktop::MouseButton::Left,
+        button: alydeskai::desktop::MouseButton::Left,
         pressed: true,
         on_overlay: false,
     });

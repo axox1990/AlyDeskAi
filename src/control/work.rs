@@ -20,6 +20,10 @@ pub(super) struct Work {
     pub overlay: Arc<dyn Overlay>,
     pub capture_request: CaptureRequest,
     pub last: Option<Observation>,
+    /// The owner one-tap-confirmed this exact irreversible action
+    /// (local shell/bank/terminal class). Remote proposals can never
+    /// set this: they are hard-blocked at the gate before review.
+    pub owner_approved: bool,
 }
 
 impl Work {
@@ -241,7 +245,8 @@ impl Work {
                         }));
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
-                        self.wait(native::launch(name, &target)).await?;
+                        self.wait(native::launch(name, &target, self.owner_approved))
+                            .await?;
                         if name == "focus_window" {
                             predicate = Some(OsPredicate::WindowTitleContains(target));
                         }

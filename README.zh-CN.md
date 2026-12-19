@@ -1,4 +1,4 @@
-> **MusaDesk fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; MusaDesk has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
+> **AlyDeskAi fork notice:** This translated page is inherited from upstream DeskDive and may still reference upstream downloads/installers. Do NOT install from upstream links below; AlyDeskAi has no published releases yet — build from this fork with `cargo build --release --locked`. See the English README for current, security-reviewed instructions.
 
 <div align="center">
 
@@ -120,7 +120,7 @@ deskdive bench --output runs/local --json
 
 ### 配置模型并启动
 
-1. 把 API 密钥存在本地目录（如改用本地 `Ollama`，直接在 [`musadesk.example.toml`](musadesk.example.toml) 里改端点即可，无需填 Key）。
+1. 把 API 密钥存在本地目录（如改用本地 `Ollama`，直接在 [`alydeskai.example.toml`](alydeskai.example.toml) 里改端点即可，无需填 Key）。
 
    ```sh
    mkdir -p ~/.config/deskdive && chmod 700 ~/.config/deskdive
@@ -138,7 +138,7 @@ deskdive bench --output runs/local --json
    deskdive run --text-only --prompt "Describe the active window."
 
    # 使用 TOML 自定义路由（Ollama、DeepSeek 极速/低档思考、本地 GPU 动作模型、自建网关）
-   musadesk run --config musadesk.example.toml
+   alydeskai run --config alydeskai.example.toml
    ```
 
 ---
@@ -149,7 +149,7 @@ DeskDive 默认模式（`motor = "direct"`、`verify = "os"`）**不依赖 CUDA*
 
 | 常见场景 | 推荐组合 | 对比 Skydive（每月 `$100–$500`） | 对应环境变量或配置 |
 | --- | --- | --- | --- |
-| **完全免费离线** | 本地 `Ollama` + 本地 Whisper（`openai-transcribe`）+ `direct` / `os` | **$0**（全程跑在自己机器上，免 CUDA） | 在 [`musadesk.example.toml`](musadesk.example.toml) 指向 `127.0.0.1`（本地端点免密钥） |
+| **完全免费离线** | 本地 `Ollama` + 本地 Whisper（`openai-transcribe`）+ `direct` / `os` | **$0**（全程跑在自己机器上，免 CUDA） | 在 [`alydeskai.example.toml`](alydeskai.example.toml) 指向 `127.0.0.1`（本地端点免密钥） |
 | **低成本日常主力** | `DeepSeek`（`deepseek-chat` 极速或低档思考）+ `direct` / `os` | 按量计费，**每小时通常仅几美分** | `DEEPSEEK_API_KEY` |
 | **实时语音看屏** | `Gemini 4 Live`（`models/gemini-4-live`）+ `passthrough` | 按实时会话分钟计费 | `GEMINI_API_KEY` |
 | **本地 GPU 极速微调** | `Dexter-1-0.8B`（`24.83 ms`）+ `VLX-Decide-1.0-2B` | **$0** 接口费（峰值显存约 `3.1 GiB` / `5.7 GiB`） | 可选 [`engine/dexter`](engine/dexter) 与 [`engine/vlx`](engine/vlx)（云端规划按需配 `OPENAI_API_KEY` / `DESKDIVE_ROUTER_KEY`） |
@@ -205,7 +205,7 @@ DeskDive 默认模式（`motor = "direct"`、`verify = "os"`）**不依赖 CUDA*
 
 ![DeskDive 四步工作流，包含采集语音与画面、任意模型路由、安全门槛与本地执行校验](assets/deskdive-how-it-works.png)
 
-传统截图循环 Agent 每次点击都要等云端来回往返。DeskDive 把模型路由留在 [`musadesk.example.toml`](musadesk.example.toml) 按需替换，把高速抓屏、系统窗口焦点校验和安全确认全留在本地 Rust 执行。
+传统截图循环 Agent 每次点击都要等云端来回往返。DeskDive 把模型路由留在 [`alydeskai.example.toml`](alydeskai.example.toml) 按需替换，把高速抓屏、系统窗口焦点校验和安全确认全留在本地 Rust 执行。
 
 ---
 

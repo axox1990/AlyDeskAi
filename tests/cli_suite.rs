@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_musadesk");
+const BIN: &str = env!("CARGO_BIN_EXE_alydeskai");
 
 #[test]
 fn help_describes_all_four_commands_and_their_options() {
@@ -42,7 +42,7 @@ fn help_describes_all_four_commands_and_their_options() {
             (2..=4).contains(
                 &examples
                     .lines()
-                    .filter(|s| s.trim().starts_with("musadesk "))
+                    .filter(|s| s.trim().starts_with("alydeskai "))
                     .count()
             )
         );
@@ -76,7 +76,7 @@ fn printed_mcp_config_preserves_headless_without_starting_a_session() {
     assert!(output.stderr.is_empty());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        config["mcp"]["servers"]["musadesk"]["command"],
+        config["mcp"]["servers"]["alydeskai"]["command"],
         serde_json::json!([
             std::fs::canonicalize(BIN).unwrap(),
             "mcp",
@@ -137,7 +137,7 @@ fn mcp_config_preserves_arguments_and_never_opens_the_host() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         result,
-        serde_json::json!({"mcp":{"servers":{"musadesk":{
+        serde_json::json!({"mcp":{"servers":{"alydeskai":{
             "type":"local","command":[exe.canonicalize().unwrap(), "mcp", "--config", config]
         }}}})
     );
@@ -157,7 +157,7 @@ fn printed_mcp_config_keeps_the_hud_top_offset() {
     assert_eq!(output.status.code(), Some(0));
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let command: Vec<String> =
-        serde_json::from_value(config["mcp"]["servers"]["musadesk"]["command"].clone()).unwrap();
+        serde_json::from_value(config["mcp"]["servers"]["alydeskai"]["command"].clone()).unwrap();
     assert_eq!(command[1..], ["mcp", "--hud-top-offset", "72"]);
 }
 
@@ -181,7 +181,7 @@ fn printed_mcp_config_keeps_the_chosen_session_and_refuses_to_forget() {
     };
     let command = |output: &std::process::Output| -> Vec<String> {
         let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        serde_json::from_value(config["mcp"]["servers"]["musadesk"]["command"].clone()).unwrap()
+        serde_json::from_value(config["mcp"]["servers"]["alydeskai"]["command"].clone()).unwrap()
     };
     // Spelled loosely, stored plainly, and before `--config`.
     for (given, stored) in [("WL", "wayland"), ("x11", "x11")] {
@@ -1046,11 +1046,14 @@ fn picking_wayland_at_the_prompt_in_a_build_without_it_leaves_run_headless_worki
     assert!(output.contains("Which one are you using?"), "{output}");
     assert_eq!(code, Some(0), "{output}");
     assert!(output.contains("--features wayland"), "{output}");
-    let saved = home.path().join(".config/musadesk/session");
+    let saved = home.path().join(".config/alydeskai/session");
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "wayland\n");
-    // The hint must be something that runs. (A bare `musadesk` now opens
+    // The hint must be something that runs. (A bare `alydeskai` now opens
     // the GUI / interactive session, so it is not invoked here.)
-    assert!(output.contains("musadesk run --forget-session"), "{output}");
+    assert!(
+        output.contains("alydeskai run --forget-session"),
+        "{output}"
+    );
     let hinted = Command::new(BIN)
         .args(["run", "--forget-session", "--help"])
         .output()
@@ -1349,7 +1352,7 @@ fn mcp_binary_reserves_every_stdout_line_for_json_rpc() {
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], index + 1);
     }
-    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "musadesk");
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "alydeskai");
     assert!(
         frames[1]["result"]["tools"]
             .as_array()
@@ -1587,7 +1590,7 @@ fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(frames.len(), 3);
-    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "musadesk");
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "alydeskai");
     assert_eq!(frames[1]["error"]["code"], -32000);
     // No envelope: refused outright, never fenced by a fabricated one.
     assert_eq!(frames[2]["error"]["code"], -32602);
@@ -1638,7 +1641,7 @@ fn hud_scale_is_finite_bounded_and_explicit_even_at_one() {
         );
         if output.status.success() {
             let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            let cmd = &config["mcp"]["servers"]["musadesk"]["command"];
+            let cmd = &config["mcp"]["servers"]["alydeskai"]["command"];
             assert_eq!(cmd[2], "--hud-scale");
             assert_eq!(cmd[3], value.parse::<f32>().unwrap().to_string());
         }
@@ -1669,7 +1672,7 @@ fn printed_hud_options_preserve_session_and_config_without_a_display() {
     assert!(output.status.success());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        config["mcp"]["servers"]["musadesk"]["command"],
+        config["mcp"]["servers"]["alydeskai"]["command"],
         serde_json::json!([
             std::fs::canonicalize(BIN).unwrap(),
             "mcp",

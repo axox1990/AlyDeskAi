@@ -83,6 +83,9 @@ pub(in crate::models) struct Live {
     transport: Transport,
     model: String,
     memory: Arc<Mutex<Memory>>,
+    /// Frozen OFF by default (crate::features): no resumption handle,
+    /// no context compression, no transcript replay/recording.
+    memory_enabled: bool,
 }
 
 enum Destination {
@@ -222,6 +225,7 @@ impl Live {
             transport,
             model: format!("models/{}", model.trim_start_matches("models/")),
             memory: Arc::new(Mutex::new(Memory::default())),
+            memory_enabled: crate::features::session_memory_enabled(),
         })
     }
 
@@ -251,7 +255,7 @@ impl Live {
                 false => SCREEN_CONTENT_GUARD.to_owned(),
             }}]}
         });
-        if !compat {
+        if !compat && self.memory_enabled {
             setup["contextWindowCompression"] = json!({"slidingWindow":{}});
         }
         if brain {
@@ -276,7 +280,7 @@ impl Live {
                 })
                 .collect();
             setup["tools"] = json!([{"functionDeclarations":declarations}]);
-            if !compat {
+            if !compat && self.memory_enabled {
                 setup["sessionResumption"] = match handle {
                     Some(handle) => json!({"handle":handle}),
                     None => json!({}),
@@ -382,12 +386,14 @@ impl Live {
         open: &mut bool,
     ) -> Result<ServeEnd, ModelError> {
         let brain = matches!(destination, Destination::Brain(_));
-        let (handle, history) = {
+        let (handle, history) = if self.memory_enabled {
             let memory = self.memory.lock().unwrap();
             (
                 memory.handle.clone(),
                 memory.history.iter().cloned().collect::<Vec<_>>(),
             )
+        } else {
+            (None, Vec::new())
         };
         // Setup self-heal: if the full setup fails before setupComplete
         // (close/error/timeout — e.g. a strict schema compiler rejecting
@@ -452,6 +458,7 @@ impl Live {
         let mut session = Session {
             policy: self.policy.clone(),
             memory: self.memory.clone(),
+            memory_enabled: self.memory_enabled,
             ..Session::default()
         };
         let mut ready_frame: Option<EncodedFrame> = None;
@@ -650,6 +657,7 @@ fn promises_action(text: &str) -> bool {
 struct Session {
     policy: ScopePolicy,
     memory: Arc<Mutex<Memory>>,
+    memory_enabled: bool,
     /// This turn's transcriptions, committed to memory at turnComplete.
     user_buf: String,
     model_buf: String,
@@ -685,7 +693,7 @@ struct Session {
 
 impl Session {
     fn should_reconnect(&self) -> bool {
-        self.go_away || self.memory.lock().unwrap().handle.is_some()
+        self.go_away || (self.memory_enabled && self.memory.lock().unwrap().handle.is_some())
     }
 
     /// The socket closed (normal close frame or EOF). An announced
@@ -743,7 +751,7 @@ impl Session {
                 send(
                     socket,
                     json!({"realtimeInput":{"text":
-                        "[Screenshot withheld by MusaDesk scope policy: the active window                          is a blocked app. Do not act on it; tell the user to switch to                          an allowed app.]"}}),
+                        "[Screenshot withheld by AlyDeskAi scope policy: the active window                          is a blocked app. Do not act on it; tell the user to switch to                          an allowed app.]"}}),
                 )
                 .await?;
                 self.awaiting_turn = true;
@@ -853,7 +861,9 @@ impl Session {
             BrainInput::Text(text) => {
                 self.user_spoke = true;
                 self.input_pending = true;
-                self.memory.lock().unwrap().record(false, &text);
+                if self.memory_enabled {
+                    self.memory.lock().unwrap().record(false, &text);
+                }
                 json!({"realtimeInput":{"text":text}})
             }
             BrainInput::Audio(pcm) => {
@@ -875,13 +885,15 @@ impl Session {
                 };
                 self.input_pending = true;
                 let result = media::tool_result(result);
-                self.memory.lock().unwrap().record(
-                    false,
-                    &format!(
-                        "[tool {name} result: {}]",
-                        result["status"].as_str().unwrap_or("done")
-                    ),
-                );
+                if self.memory_enabled {
+                    self.memory.lock().unwrap().record(
+                        false,
+                        &format!(
+                            "[tool {name} result: {}]",
+                            result["status"].as_str().unwrap_or("done")
+                        ),
+                    );
+                }
                 json!({"toolResponse":{"functionResponses":[{
                     "id":command_id,"name":name,"response":{"result":result}
                 }]}})
@@ -906,7 +918,8 @@ impl Session {
             self.go_away = true;
             crate::diag::log("live_go_away");
         }
-        if let Some(update) = value.get("sessionResumptionUpdate")
+        if self.memory_enabled
+            && let Some(update) = value.get("sessionResumptionUpdate")
             && update["resumable"] != false
             && let Some(handle) = update["newHandle"].as_str().filter(|h| !h.is_empty())
         {
@@ -927,7 +940,7 @@ impl Session {
             send(
                 socket,
                 json!({"realtimeInput":{"text":
-                    "[MusaDesk: you announced an action but called no tool, so nothing                      happened on the computer. Call the tool NOW (semantic_action, click,                      text or key) and actually do the task you just described. Do not                      reply with another plan or promise.]"}}),
+                    "[AlyDeskAi: you announced an action but called no tool, so nothing                      happened on the computer. Call the tool NOW (semantic_action, click,                      text or key) and actually do the task you just described. Do not                      reply with another plan or promise.]"}}),
             )
             .await?;
             self.awaiting_turn = true;
@@ -1170,7 +1183,7 @@ impl Session {
                 // Commit the turn to shared memory before anything else, so
                 // the next socket (next utterance, mic toggle, reconnect)
                 // still knows the task.
-                {
+                if self.memory_enabled {
                     let mut memory = self.memory.lock().unwrap();
                     memory.record(false, &self.user_buf);
                     memory.record(true, &self.model_buf);
@@ -1267,7 +1280,8 @@ mod tests {
 
     #[test]
     fn brain_setup_declares_blocking_tools_with_json_schema_and_resumption() {
-        let live = fixture_live();
+        let mut live = fixture_live();
+        live.memory_enabled = true;
         let setup = live.setup_message(true, Some("handle-1"), false);
         let setup = &setup["setup"];
         assert_eq!(setup["sessionResumption"]["handle"], "handle-1");
@@ -1301,6 +1315,17 @@ mod tests {
     }
 
     #[test]
+    fn frozen_memory_setup_has_no_resumption_or_compression() {
+        // Default (frozen): the basic path declares tools only.
+        let live = fixture_live();
+        assert!(!live.memory_enabled);
+        let setup = live.setup_message(true, Some("handle-1"), false);
+        assert!(setup["setup"].get("sessionResumption").is_none());
+        assert!(setup["setup"].get("contextWindowCompression").is_none());
+        assert!(setup["setup"]["tools"][0]["functionDeclarations"].is_array());
+    }
+
+    #[test]
     fn compat_setup_is_the_minimal_known_good_shape() {
         let live = fixture_live();
         let setup = live.setup_message(true, Some("handle-1"), true);
@@ -1314,7 +1339,7 @@ mod tests {
         assert!(
             setup["systemInstruction"]["parts"][0]["text"]
                 .as_str()
-                .is_some_and(|text| text.contains("MusaDesk"))
+                .is_some_and(|text| text.contains("AlyDeskAi"))
         );
         let declarations = setup["tools"][0]["functionDeclarations"]
             .as_array()

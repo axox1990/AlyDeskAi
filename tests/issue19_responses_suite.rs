@@ -1,8 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
-use musadesk::{
+use alydeskai::{
     control::{Action, Envelope, ResultMsg, Update},
     desktop::{Observation, Rect},
     models::{
@@ -11,6 +9,8 @@ use musadesk::{
         speech,
     },
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -685,7 +685,7 @@ async fn local_responses_streams_visible_text_and_replays_the_accepted_screen_an
         assert_eq!(body["model"], "fixture");
         assert_eq!(body["stream"], true);
         assert!(
-            body["instructions"].as_str().unwrap().contains("MusaDesk")
+            body["instructions"].as_str().unwrap().contains("AlyDeskAi")
                 && body["instructions"]
                     .as_str()
                     .unwrap()

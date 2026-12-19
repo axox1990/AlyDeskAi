@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
-use image::{Rgba, RgbaImage};
-use musadesk::{
+use alydeskai::{
     desktop::{Observation, Rect},
     models::{Ctx, ProfileConfig},
 };
+use image::{Rgba, RgbaImage};
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio::{

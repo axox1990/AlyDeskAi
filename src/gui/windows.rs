@@ -83,7 +83,7 @@ use super::{
 };
 use crate::control::{ControlHandle, SessionEvent, SessionState};
 
-const CLASS: PCWSTR = w!("MusaDesk.Gui");
+const CLASS: PCWSTR = w!("AlyDeskAi.Gui");
 /// Same property the HUD pill carries; the input hook checks it (walking
 /// up parents) to tell panel clicks apart.
 const PILL_PROPERTY: PCWSTR = w!("DeskDive.Pill");
@@ -112,6 +112,7 @@ const IDC_CONFIRM: usize = 107;
 const IDC_CANCEL: usize = 108;
 const IDC_INPUT: usize = 109;
 const IDC_TRANSCRIPT: usize = 110;
+const IDC_SETTINGS: usize = 111;
 
 /// GUI thread → async task.
 enum GuiAction {
@@ -152,7 +153,7 @@ pub(super) async fn run(control: ControlHandle, options: GuiOptions) -> Result<(
     let (updates_tx, updates_rx) = std_mpsc::channel::<GuiUpdate>();
     let (ready_tx, ready_rx) = oneshot::channel::<Result<isize, String>>();
     std::thread::Builder::new()
-        .name("musadesk-gui".to_string())
+        .name("alydeskai-gui".to_string())
         .spawn(move || {
             gui_thread(
                 updates_rx,
@@ -343,7 +344,7 @@ async fn submit(
             "الأمر متبعتش: فيه خطوة مستنية تأكيدك فوق الأول.".to_string(),
         )),
         SubmitAction::BlockedTerminated => send_update(GuiUpdate::Note(
-            "الأمر متبعتش: الجلسة انتهت، شغّل موسى من جديد.".to_string(),
+            "الأمر متبعتش: الجلسة انتهت، شغّل AlyDeskAi من جديد.".to_string(),
         )),
         SubmitAction::Send { resume_first } => {
             if resume_first && let Err(e) = control.resume().await {
@@ -434,6 +435,7 @@ struct GuiState {
     pin_btn: HWND,
     confirm_btn: HWND,
     cancel_btn: HWND,
+    settings_btn: HWND,
     actions: mpsc::UnboundedSender<GuiAction>,
     updates: std_mpsc::Receiver<GuiUpdate>,
     panel: Panel,
@@ -471,7 +473,7 @@ impl GuiState {
         (logical as f32 * self.scale).round() as i32
     }
 
-    fn children(&self) -> [HWND; 13] {
+    fn children(&self) -> [HWND; 14] {
         [
             self.title,
             self.note,
@@ -486,6 +488,7 @@ impl GuiState {
             self.pin_btn,
             self.confirm_btn,
             self.cancel_btn,
+            self.settings_btn,
         ]
     }
 
@@ -674,6 +677,7 @@ fn refresh_fonts(state: &mut GuiState) {
             (state.pin_btn, state.font_bold),
             (state.confirm_btn, state.font_bold),
             (state.cancel_btn, state.font_bold),
+            (state.settings_btn, state.font_bold),
         ] {
             if !hwnd.is_null() && !font.is_null() {
                 SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1);
@@ -733,6 +737,7 @@ fn create_window(
         pin_btn: null_mut(),
         confirm_btn: null_mut(),
         cancel_btn: null_mut(),
+        settings_btn: null_mut(),
         actions,
         updates,
         panel: Panel::new(),
@@ -769,7 +774,7 @@ fn create_window(
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS,
-            w!("موسى"),
+            w!("AlyDeskAi"),
             WS_POPUP | WS_CLIPCHILDREN,
             anchor.x - BUBBLE,
             anchor.y - BUBBLE,
@@ -863,6 +868,7 @@ fn create_window(
         state.pin_btn = button(w!("📌 ثبّت"), IDC_PIN)?;
         state.confirm_btn = button(w!("✅ تأكيد"), IDC_CONFIRM)?;
         state.cancel_btn = button(w!("❌ إلغاء"), IDC_CANCEL)?;
+        state.settings_btn = button(w!("⚙ الإعدادات"), IDC_SETTINGS)?;
 
         refresh_fonts(state);
         if let Some(note) = &state.voice_note {
@@ -956,7 +962,14 @@ fn layout(state: &GuiState) {
         state.px(84),
         title_h,
     );
-    let title_x = pad + state.px(132);
+    place(
+        state.settings_btn,
+        pad + state.px(132),
+        title_y,
+        state.px(96),
+        title_h,
+    );
+    let title_x = pad + state.px(236);
     place(
         state.title,
         title_x,
@@ -1198,7 +1211,7 @@ fn handle_update(state: &mut GuiState, update: GuiUpdate) {
                     let chunk = state.transcript.note(if next == SessionState::Paused {
                         "⏸ وقفت. دوس ▶ استئناف أو اكتب أمر جديد عشان أكمل."
                     } else {
-                        "⛔ الجلسة انتهت (إيقاف أو دبل Esc). اقفل اللوحة وشغّل موسى \
+                        "⛔ الجلسة انتهت (إيقاف أو دبل Esc). اقفل اللوحة وشغّل AlyDeskAi \
                          من جديد عشان تبدأ جلسة جديدة."
                     });
                     append_transcript(state, &chunk);
@@ -1281,7 +1294,7 @@ fn submit_local(state: &mut GuiState) {
         SubmitAction::BlockedTerminated => {
             let chunk = state
                 .transcript
-                .note("الجلسة انتهت، الأمر متبعتش. شغّل موسى من جديد.");
+                .note("الجلسة انتهت، الأمر متبعتش. شغّل AlyDeskAi من جديد.");
             append_transcript(state, &chunk);
         }
         SubmitAction::Send { .. } => {
@@ -1341,7 +1354,7 @@ fn paint(state: &GuiState) {
                 DeleteObject(brush);
             }
         }
-        draw_centered_text(hdc, &client, "موسى", state.font_bubble, (255, 255, 255));
+        draw_centered_text(hdc, &client, "AI", state.font_bubble, (255, 255, 255));
     }
     unsafe {
         EndPaint(state.hwnd, &ps);
@@ -1560,6 +1573,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 (IDC_MIC, BN_CLICKED) => {
                     let _ = state.actions.send(GuiAction::MicToggle);
+                }
+                (IDC_SETTINGS, BN_CLICKED) => {
+                    super::settings::spawn();
                 }
                 (IDC_PIN, BN_CLICKED) => {
                     state.panel.toggle_pin();

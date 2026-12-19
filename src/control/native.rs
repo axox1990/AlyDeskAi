@@ -19,8 +19,12 @@ pub(super) fn focused(observation: &Observation, target: &str) -> bool {
     })
 }
 
-pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
-    let mut command = launcher(intent, target)?;
+pub(super) async fn launch(
+    intent: &str,
+    target: &str,
+    owner_approved: bool,
+) -> Result<(), ControlError> {
+    let mut command = launcher(intent, target, owner_approved)?;
     let status = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -35,7 +39,7 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
     Ok(())
 }
 
-fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
+fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command, ControlError> {
     if target.trim().is_empty()
         || target.trim().starts_with('-')
         || target.contains(char::is_control)
@@ -55,10 +59,11 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
             "Expected an application name".into(),
         ));
     }
-    // Defense in depth: the gate blocks shell/admin launches before review,
-    // and the launcher refuses them again so no other caller can reach a
-    // shell through this path.
-    if intent == "launch_app" && gate::blocked_launch_target(target) {
+    // Defense in depth: remote shell/admin launches are hard-blocked at
+    // the gate and refused again here. The only way through is Aly's own
+    // one-tap confirmation of this exact local action (owner_approved),
+    // which remote proposals can never obtain.
+    if intent == "launch_app" && gate::blocked_launch_target(target) && !owner_approved {
         return Err(ControlError::InvalidRequest(
             "Blocked shell/admin app launch".into(),
         ));
@@ -174,7 +179,7 @@ mod tests {
                 vec!["-a", "Draft & Notes"],
             ),
         ] {
-            let command = launcher(intent, target).unwrap();
+            let command = launcher(intent, target, false).unwrap();
             assert_eq!(command.as_std().get_program(), program);
             assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), args);
         }
@@ -183,8 +188,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_launch_app_passes_target_via_env_to_powershell() {
-        let chrome = launcher("launch_app", "Google Chrome").unwrap();
-        let firefox = launcher("launch_app", "Mozilla Firefox").unwrap();
+        let chrome = launcher("launch_app", "Google Chrome", false).unwrap();
+        let firefox = launcher("launch_app", "Mozilla Firefox", false).unwrap();
         let chrome_cmd = chrome.as_std();
         let firefox_cmd = firefox.as_std();
         assert_eq!(chrome_cmd.get_program(), "powershell.exe");
@@ -204,8 +209,16 @@ mod tests {
             firefox_cmd.get_args().collect::<Vec<_>>()
         );
 
-        let url = launcher("open_url", "https://example.org").unwrap();
+        let url = launcher("open_url", "https://example.org", false).unwrap();
         assert_eq!(url.as_std().get_program(), "explorer.exe");
+    }
+
+    #[test]
+    fn owner_approved_shell_launch_passes_launcher() {
+        // Aly's one-tap confirmation is the only way through; without
+        // it the same target is refused (covered below).
+        assert!(launcher("launch_app", "powershell", true).is_ok());
+        assert!(launcher("launch_app", "powershell", false).is_err());
     }
 
     #[test]
@@ -223,7 +236,7 @@ mod tests {
             ("focus_window", "foo\nbar"),
         ] {
             assert!(matches!(
-                launcher(intent, target),
+                launcher(intent, target, false),
                 Err(ControlError::InvalidRequest(_))
             ));
         }

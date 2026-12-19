@@ -562,9 +562,10 @@ mod tests {
 
     #[test]
     fn close_reason_is_kept_but_sanitized_and_truncated() {
-        let reason = sanitize_close_reason(
-            "Invalid setup: field parametersJsonSchema rejected (key AIzaSyA1234567890abcdefghijklmnopqrstuv)",
-        );
+        let reason = sanitize_close_reason(&format!(
+            "Invalid setup: field parametersJsonSchema rejected (key {})",
+            concat!("AIza", "SyFAKE-TEST-KEY-NOT-REAL-000000000")
+        ));
         assert!(reason.contains("parametersJsonSchema rejected"), "{reason}");
         assert!(!reason.contains("AIzaSy"), "{reason}");
         assert!(sanitize_close_reason(&"x ".repeat(400)).chars().count() <= 200);

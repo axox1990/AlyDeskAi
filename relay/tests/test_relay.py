@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end tests for the MusaDesk relay (stdlib unittest only).
+"""End-to-end tests for the AlyDeskAi relay (stdlib unittest only).
 
 Simulates a Gemini-style MCP client (discovery -> dynamic registration ->
 OAuth 2.1 authorization code + PKCE -> Streamable HTTP MCP) and a fake
@@ -30,7 +30,7 @@ DEVICE_ID = "test-pc-1"
 DEVICE_SECRET = "device-secret-" + "x" * 32
 SCREENSHOT_MARKER = "FAKE-SCREENSHOT-DATA-" + "A" * 64
 REDIRECT_URI = "https://gemini.example.test/oauth/callback"
-SESSION_COOKIE = "__Host-musadesk_session"  # cookie_secure defaults on
+SESSION_COOKIE = "__Host-alydeskai_session"  # cookie_secure defaults on
 
 
 class Client:
@@ -81,7 +81,7 @@ def extract_csrf(page_html):
 
 
 class FakePC(threading.Thread):
-    """Polls the relay and answers commands like the MusaDesk PC agent."""
+    """Polls the relay and answers commands like the AlyDeskAi PC agent."""
 
     def __init__(self, port):
         super().__init__(daemon=True)
@@ -301,7 +301,7 @@ class RelayTestCase(unittest.TestCase):
                        "clientInfo": {"name": "Gemini", "version": "1"}}})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual(body["result"]["serverInfo"]["name"], "musadesk-relay")
+        self.assertEqual(body["result"]["serverInfo"]["name"], "alydeskai-relay")
 
         status, _, raw, _ = self.mcp(token, {
             "jsonrpc": "2.0", "method": "notifications/initialized"})

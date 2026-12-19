@@ -1,4 +1,4 @@
-# MusaDesk Relay — security audit (2026-12-18)
+# AlyDeskAi Relay — security audit (2026-12-18)
 
 Scope: `relay/relay.py` (OAuth 2.1 + DCR + pairing + command queue),
 `src/relay.rs` (PC client), and the integration with `src/mcp.rs` and the
@@ -45,7 +45,7 @@ MCP policy (`McpOrigin::RemoteConfirmAll`, `src/mcp.rs`):
   restoring the prior state — an unconfirmed remote prompt no longer
   pauses the whole session (previously one gated act while the owner
   was away bricked remote control until a local HUD resume).
-- Opt-out: `musadesk relay --relay-allow-ungated` restores local-MCP
+- Opt-out: `alydeskai relay --relay-allow-ungated` restores local-MCP
   behaviour (gate-only confirmation, unconfirmed screenshots) with a
   loud startup warning. That is the mode for controlling the PC while
   away from it; it accepts the blast radius above.
@@ -94,7 +94,7 @@ backdoor; `--relay-allow-ungated` is the deliberate trade the other way.
    smuggling. Approving consent or pairing now requires a password login
    within the last 15 minutes (step-up), so a stolen/unattended 12 h
    session cannot silently grant access.
-6. **Plain-HTTP public URL accepted.** `MUSADESK_RELAY_PUBLIC_URL=http://…`
+6. **Plain-HTTP public URL accepted.** `ALYDESKAI_RELAY_PUBLIC_URL=http://…`
    would have put tokens/codes/screenshots on the wire in clear. Fixed:
    startup refuses non-HTTPS public URLs off loopback (and credential/
    query/fragment URLs); HSTS is sent when served over HTTPS.
@@ -165,7 +165,7 @@ tests:
 2. **`X-Forwarded-For` spoofing**: forwarded headers were honoured
    from any peer when `TRUST_PROXY=1`, letting a directly-connected
    attacker spoof its IP past every rate limit. Now only loopback or
-   `MUSADESK_RELAY_TRUSTED_PROXIES` peers may supply them, the chain
+   `ALYDESKAI_RELAY_TRUSTED_PROXIES` peers may supply them, the chain
    is walked right-to-left skipping trusted hops, and a malformed
    chain trusts nothing.
 3. **`max_size: null` clamp bypass** (`src/relay.rs`): a missing,
@@ -194,7 +194,7 @@ tests:
 - Relay: `pc_device` rate limit moved after authentication; revoking
   a device cancels its queued commands and delivery re-authenticates;
   `Host`/`X-Forwarded-Proto` poisoning closed by requiring
-  `MUSADESK_RELAY_PUBLIC_URL` (non-loopback) off loopback/behind a
+  `ALYDESKAI_RELAY_PUBLIC_URL` (non-loopback) off loopback/behind a
   proxy; PBKDF2 hashes validated with minimums (600k iterations,
   16+ byte salt, 32–64 byte key) and weak hashes refused at startup;
   owner sessions rotate on login, capped at 20, `__Host-` cookies,
@@ -215,7 +215,7 @@ tests:
 public URL required off loopback; `__Host-` cookies force one owner
 re-login; `/revoke` needs client authentication; weak PBKDF2 hashes
 refused (regenerate with `hash-password`); a non-loopback proxy must
-be listed in `MUSADESK_RELAY_TRUSTED_PROXIES` (the shipped compose
+be listed in `ALYDESKAI_RELAY_TRUSTED_PROXIES` (the shipped compose
 file pins its Caddy subnet for this).
 
 ## Remaining risks (medium/low, not fixed)
@@ -262,11 +262,11 @@ file pins its Caddy subnet for this).
   path is compile-checked for the Windows target but has not yet run
   on a real Windows machine.
 - **Proxy trust**: forwarded headers are honoured only from a loopback
-  peer or an IP/CIDR in `MUSADESK_RELAY_TRUSTED_PROXIES`, and the
+  peer or an IP/CIDR in `ALYDESKAI_RELAY_TRUSTED_PROXIES`, and the
   `X-Forwarded-For` chain is walked right-to-left skipping trusted
   hops — but listing an over-broad range (e.g. a whole LAN) re-opens
   IP spoofing for anything inside it. List exactly your proxy.
-  `MUSADESK_RELAY_PUBLIC_URL` is now required off loopback, so discovery
+  `ALYDESKAI_RELAY_PUBLIC_URL` is now required off loopback, so discovery
   URLs are never `Host`-derived in a real deployment.
 - **HTTP parsing** is Python stdlib behind your proxy; chunked request
   bodies are refused, but request-smuggling defence ultimately depends
@@ -292,7 +292,7 @@ file pins its Caddy subnet for this).
   environment-dependent DNS test in `models_brain_suite`
   (`gemini_live_reports_dns_failure_without_private_details` — sandbox
   resolver answers differently; unrelated to relay changes).
-- Local E2E (`/tmp/musadesk-relay-e2e.py`, real binary + relay.py +
+- Local E2E (`/tmp/alydeskai-relay-e2e.py`, real binary + relay.py +
   simulated Gemini, headless ack): PASS — pairing, DCR+PKCE,
   `tools/list`, `session_status`, unknown-tool error, restart reusing
   identity, no secret in logs/state.
