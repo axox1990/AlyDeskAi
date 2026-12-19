@@ -515,7 +515,7 @@ impl Owner {
             Ok(_) => Ok(ResultMsg::Failed("Review expired".into())),
             Err(err) => Err(err),
         };
-        if matches!(result, Err(_)) {
+        if result.is_err() {
             // Capture/infrastructure failure: pause as before, the
             // desktop itself is not trustworthy right now.
             let _ = self.interrupt(Paused, "review_failed").await;
