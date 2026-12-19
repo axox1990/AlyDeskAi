@@ -184,5 +184,6 @@ stays confirm-all.
 - Per-user Inno Setup installer (`installer/alydeskai.iss`, no admin,
   default `%LOCALAPPDATA%\AlyDeskAi`); uninstall asks before removing
   keys/settings. Unsigned: SmartScreen will warn until code signing.
-- GitHub repo rename (MusaDesk -> AlyDeskAi) is pending the owner's
-  go-ahead; old URLs in docs still point at the current repo.
+- GitHub repo renamed MusaDesk -> AlyDeskAi on 2026-12-19 with the
+  owner's go-ahead; doc/installer/CLI URLs updated to the new repo
+  (old URLs redirect automatically).

@@ -1,6 +1,6 @@
 # AlyDeskAi
 
-> Formerly **MusaDesk** (renamed 2026-12-19; the GitHub repo rename is pending, so clone URLs still say MusaDesk). Old config dirs (`~/.config/musadesk`, `~/.config/deskdive`) and `MUSADESK_*` env vars are still read.
+> Formerly **MusaDesk** (renamed to AlyDeskAi on 2026-12-19, including the GitHub repo; old repo URLs redirect automatically). Old config dirs (`~/.config/musadesk`, `~/.config/deskdive`) and `MUSADESK_*` env vars are still read.
 
 > **Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you to the original author for the excellent foundation.** AlyDeskAi is a fork that started from DeskDive, with the goal of taking it to a much higher level on **Windows 11**: fast, human-like mouse and keyboard control with a strong, quick AI reaction loop, Arabic-aware safety gating, and phone control through Gemini / Claude custom connectors. Original MIT OR Apache-2.0 licensing and copyright notices are preserved.
 >
@@ -25,7 +25,7 @@ Commands you give locally (typed/spoken into the bubble on this device) execute 
 **Windows 11 (PowerShell):**
 
 ```powershell
-git clone https://github.com/axox1990/MusaDesk.git
+git clone https://github.com/axox1990/AlyDeskAi.git
 cd AlyDeskAi
 cargo build --release --locked
 .\target\release\alydeskai.exe doctor
@@ -34,7 +34,7 @@ cargo build --release --locked
 **Linux / macOS:**
 
 ```sh
-git clone https://github.com/axox1990/MusaDesk.git
+git clone https://github.com/axox1990/AlyDeskAi.git
 cd AlyDeskAi
 cargo build --release --locked
 ./target/release/alydeskai doctor
@@ -43,12 +43,12 @@ cargo build --release --locked
 Once releases exist, `scripts/install.ps1` / `scripts/install.sh` install from a release base URL you explicitly trust (HTTPS only, SHA-256 verified, no default download source):
 
 ```powershell
-$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0'
 .\scripts\install.ps1
 ```
 
 ```sh
-ALYDESKAI_BASE_URL=https://github.com/axox1990/MusaDesk/releases/download/v0.1.0 sh scripts/install.sh
+ALYDESKAI_BASE_URL=https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0 sh scripts/install.sh
 ```
 
 First-run notes: Windows binaries are **unsigned**, so SmartScreen may warn — verify `SHA256SUMS`, then *More info → Run anyway*. macOS needs Screen Recording + Accessibility permissions and Gatekeeper clearance (see [docs/macos.md](docs/macos.md)). Linux control is full on X11; **Wayland is view-only** for now (see [docs/wayland.md](docs/wayland.md)).
@@ -182,7 +182,7 @@ AlyDeskAi أداة تحكم في سطح المكتب مكتوبة بـRust، ب�
 **Windows 11 (PowerShell):**
 
 ```powershell
-git clone https://github.com/axox1990/MusaDesk.git
+git clone https://github.com/axox1990/AlyDeskAi.git
 cd AlyDeskAi
 cargo build --release --locked
 .\target\release\alydeskai.exe doctor
@@ -191,7 +191,7 @@ cargo build --release --locked
 **لينكس / ماك:**
 
 ```sh
-git clone https://github.com/axox1990/MusaDesk.git
+git clone https://github.com/axox1990/AlyDeskAi.git
 cd AlyDeskAi
 cargo build --release --locked
 ./target/release/alydeskai doctor

@@ -10,7 +10,7 @@ No published AlyDeskAi releases exist yet, so build from source or use a
 release archive you trust:
 
 ```powershell
-git clone https://github.com/axox1990/MusaDesk.git
+git clone https://github.com/axox1990/AlyDeskAi.git
 cd AlyDeskAi
 cargo build --release --locked
 .\target\release\alydeskai.exe doctor
@@ -21,7 +21,7 @@ base URL with SHA256 verification (it refuses plaintext HTTP and never
 fetches the upstream DeskDive binary):
 
 ```powershell
-$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0'
 .\scripts\install.ps1
 ```
 

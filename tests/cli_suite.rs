@@ -46,7 +46,7 @@ fn help_describes_all_four_commands_and_their_options() {
                     .count()
             )
         );
-        assert!(help.contains("https://github.com/axox1990/MusaDesk"));
+        assert!(help.contains("https://github.com/axox1990/AlyDeskAi"));
         assert!(!help.contains("--demo"));
         for option in options {
             assert!(usage.contains(option), "Missing {option} in {args:?}");

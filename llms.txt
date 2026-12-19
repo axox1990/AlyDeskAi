@@ -4,12 +4,12 @@
 
 ## Core Resources
 
-- [Repository](https://github.com/axox1990/MusaDesk): Source code and issue tracker
-- [README](https://github.com/axox1990/MusaDesk/blob/main/README.md): Install commands (Windows/Linux/macOS), doctor/run, MCP, phone connector, safety model — Arabic + English
-- [Example Routing Configuration](https://raw.githubusercontent.com/axox1990/MusaDesk/main/alydeskai.example.toml)
-- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.sh): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
-- [Install Script (Windows)](https://raw.githubusercontent.com/axox1990/MusaDesk/main/scripts/install.ps1): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
-- [Relay](https://github.com/axox1990/MusaDesk/tree/main/relay): Self-hosted MCP relay for Gemini / Claude custom connectors
-- [Security Audit](https://github.com/axox1990/MusaDesk/blob/main/SECURITY-AUDIT.md)
+- [Repository](https://github.com/axox1990/AlyDeskAi): Source code and issue tracker
+- [README](https://github.com/axox1990/AlyDeskAi/blob/main/README.md): Install commands (Windows/Linux/macOS), doctor/run, MCP, phone connector, safety model — Arabic + English
+- [Example Routing Configuration](https://raw.githubusercontent.com/axox1990/AlyDeskAi/main/alydeskai.example.toml)
+- [Install Script (Linux/macOS)](https://raw.githubusercontent.com/axox1990/AlyDeskAi/main/scripts/install.sh): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
+- [Install Script (Windows)](https://raw.githubusercontent.com/axox1990/AlyDeskAi/main/scripts/install.ps1): Requires ALYDESKAI_BASE_URL pointing at a trusted AlyDeskAi release; SHA256 verified
+- [Relay](https://github.com/axox1990/AlyDeskAi/tree/main/relay): Self-hosted MCP relay for Gemini / Claude custom connectors
+- [Security Audit](https://github.com/axox1990/AlyDeskAi/blob/main/SECURITY-AUDIT.md)
 - [Upstream DeskDive](https://github.com/lymvista/DeskDive): Original project AlyDeskAi is based on
-- [Third-Party Notices](https://raw.githubusercontent.com/axox1990/MusaDesk/main/NOTICE)
+- [Third-Party Notices](https://raw.githubusercontent.com/axox1990/AlyDeskAi/main/NOTICE)

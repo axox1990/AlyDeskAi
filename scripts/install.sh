@@ -8,7 +8,7 @@ set -eu
 #   ./target/release/alydeskai doctor
 # Once AlyDeskAi releases exist, point ALYDESKAI_BASE_URL at the HTTPS base
 # URL of a AlyDeskAi release you trust, e.g.
-#   ALYDESKAI_BASE_URL=https://github.com/axox1990/MusaDesk/releases/download/v0.1.0 sh install.sh
+#   ALYDESKAI_BASE_URL=https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0 sh install.sh
 fail() {
     printf 'AlyDeskAi: %s\n' "$1" >&2
     exit 1

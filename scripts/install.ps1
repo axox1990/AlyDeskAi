@@ -8,7 +8,7 @@ $ProgressPreference = 'SilentlyContinue'
 #   .\target\release\alydeskai.exe doctor
 # Once AlyDeskAi releases exist, point ALYDESKAI_BASE_URL at the HTTPS base
 # URL of a AlyDeskAi release you trust, e.g.
-#   $env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/MusaDesk/releases/download/v0.1.0'
+#   $env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0'
 if (-not $env:ALYDESKAI_BASE_URL -and $env:MUSADESK_BASE_URL) { $env:ALYDESKAI_BASE_URL = $env:MUSADESK_BASE_URL }
 if (-not $env:ALYDESKAI_BASE_URL) {
     throw 'ALYDESKAI_BASE_URL is not set. AlyDeskAi has no published releases yet; build from this fork with: cargo build --release --locked'

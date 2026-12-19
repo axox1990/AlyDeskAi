@@ -27,7 +27,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  alydeskai ", $command,)+ "\n\nDocumentation  https://github.com/axox1990/MusaDesk")
+        concat!("EXAMPLES", $("\n  alydeskai ", $command,)+ "\n\nDocumentation  https://github.com/axox1990/AlyDeskAi")
     };
 }
 
