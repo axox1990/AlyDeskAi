@@ -82,7 +82,7 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           $version = "${{ github.ref_name }}".TrimStart('v')
-          & $iscc "/DAppVersion=$version" /DSourceDir=dist installer\alydeskai.iss
+          & $iscc "/DAppVersion=$version" /DSourceDir=..\dist installer\alydeskai.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item dist\alydeskai-setup-x86_64.exe
 
