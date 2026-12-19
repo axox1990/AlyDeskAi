@@ -24,7 +24,7 @@ use windows_sys::{
         UI::{
             Controls::EM_SETCUEBANNER,
             HiDpi::{
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
                 SetThreadDpiAwarenessContext,
             },
             WindowsAndMessaging::{
@@ -262,21 +262,38 @@ fn create_window() -> Result<HWND, String> {
     });
     let state_ptr = Box::into_raw(state);
 
-    // Logical size; scaled by DPI after creation for child layout.
-    let width = 620;
-    let height = 720;
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(width);
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(height);
+    // Logical client size. The window itself must be created at the
+    // DPI-scaled physical size: creating it at the logical size while
+    // laying children out scaled pushed the RTL labels and the Save
+    // row outside the visible window on scaled displays.
+    let width = 660;
+    let height = 716;
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(320);
+    let system_dpi = unsafe { GetDpiForSystem() };
+    let dpi_scale = if system_dpi > 0 {
+        (system_dpi as f32 / 96.0).clamp(0.75, 3.0)
+    } else {
+        1.0
+    };
+    // Never let the scaled window exceed the screen: shrink the layout
+    // scale instead so every row, including Save, stays visible.
+    let fit_scale = ((screen_w - 32) as f32 / width as f32)
+        .min((screen_h - 32) as f32 / height as f32)
+        .max(0.5);
+    let scale = dpi_scale.min(fit_scale);
+    let physical_w = (width as f32 * scale).round() as i32;
+    let physical_h = (height as f32 * scale).round() as i32;
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST,
             CLASS,
             w!("AlyDeskAi — إعداد مفاتيح API"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            (screen_w - width) / 2,
-            (screen_h - height) / 2,
-            width,
-            height,
+            ((screen_w - physical_w) / 2).max(0),
+            ((screen_h - physical_h) / 2).max(0),
+            physical_w,
+            physical_h,
             null_mut(),
             null_mut(),
             instance,
@@ -295,12 +312,8 @@ fn create_window() -> Result<HWND, String> {
         // The setup screen must never appear in model screenshots.
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
     }
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let scale = if dpi > 0 {
-        (dpi as f32 / 96.0).clamp(0.75, 3.0)
-    } else {
-        1.0
-    };
+    // Layout scale matches the physical window size computed above.
+    let _ = unsafe { GetDpiForWindow(hwnd) };
     let px = |logical: i32| (logical as f32 * scale).round() as i32;
     state.font = make_font(scale, 11.0, 400);
     state.font_bold = make_font(scale, 11.0, 600);
@@ -317,9 +330,9 @@ fn create_window() -> Result<HWND, String> {
         WS_CHILD | WS_VISIBLE,
         rtl,
         pad,
-        px(12),
+        px(10),
         inner,
-        px(44),
+        px(48),
         0,
         font,
     );
@@ -331,7 +344,7 @@ fn create_window() -> Result<HWND, String> {
             w!("STATIC"),
             provider.label(),
             WS_CHILD | WS_VISIBLE,
-            rtl,
+            0,
             pad,
             y,
             inner,
@@ -376,7 +389,7 @@ fn create_window() -> Result<HWND, String> {
             bold,
         );
         state.edits[index] = edit;
-        y += px(34);
+        y += px(32);
         state.statuses[index] = child(
             hwnd,
             w!("STATIC"),
@@ -386,11 +399,11 @@ fn create_window() -> Result<HWND, String> {
             pad,
             y,
             inner,
-            px(18),
+            px(16),
             0,
             font,
         );
-        y += px(24);
+        y += px(18);
         if provider == Provider::Custom {
             state.endpoint_edit = child(
                 hwnd,
@@ -414,7 +427,7 @@ fn create_window() -> Result<HWND, String> {
                     cue.as_ptr() as LPARAM,
                 );
             }
-            y += px(36);
+            y += px(34);
             state.model_edit = child(
                 hwnd,
                 w!("EDIT"),
@@ -432,7 +445,7 @@ fn create_window() -> Result<HWND, String> {
             unsafe {
                 SendMessageW(state.model_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
             }
-            y += px(42);
+            y += px(38);
         }
     }
 
@@ -481,7 +494,7 @@ fn create_window() -> Result<HWND, String> {
     child(
         hwnd,
         w!("BUTTON"),
-        "💾 حفظ",
+        "حفظ وموافق ✓",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
         0,
         pad + half + px(8),
@@ -521,7 +534,7 @@ fn create_window() -> Result<HWND, String> {
     Ok(hwnd)
 }
 
-fn save(state: &mut SettingsState) {
+fn save(state: &mut SettingsState) -> bool {
     let mut saved = 0;
     let mut errors: Vec<String> = Vec::new();
     for (index, provider) in Provider::ALL.into_iter().enumerate() {
@@ -550,12 +563,11 @@ fn save(state: &mut SettingsState) {
     // Counts only — never key values.
     crate::diag::log(&format!("settings_saved keys_saved={saved}"));
     if errors.is_empty() {
-        set_text(
-            state.footer,
-            "اتحفظت ✅ لو AlyDeskAi شغال أصلًا، اقفله وافتحه تاني عشان المفاتيح الجديدة تتفعل.",
-        );
+        set_text(state.footer, "اتحفظت ✅");
+        true
     } else {
         set_text(state.footer, &format!("⚠ {}", errors.join("؛ ")));
+        false
     }
 }
 
@@ -638,7 +650,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let code = (wp >> 16) as u32;
             if code == BN_CLICKED {
                 match id {
-                    IDC_SAVE => save(state),
+                    IDC_SAVE => {
+                        // "حفظ وموافق": save, then close so setup can
+                        // continue. On error stay open showing why.
+                        if save(state) {
+                            unsafe {
+                                DestroyWindow(hwnd);
+                            }
+                        }
+                    }
                     IDC_CLOSE => unsafe {
                         DestroyWindow(hwnd);
                     },
