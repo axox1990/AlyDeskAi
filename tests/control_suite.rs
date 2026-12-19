@@ -18,7 +18,6 @@ use alydeskai::{
         MotorGoal, MotorStatus, Output, ProfileConfig, Target, TimedPointerState, Verdict,
     },
     overlay::{OverlayEvent, OverlayShape, PillState},
-    ui_copy::ERR_DRIFT_CANCELLED,
 };
 use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio::sync::Semaphore;
