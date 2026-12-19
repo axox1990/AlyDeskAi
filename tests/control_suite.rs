@@ -588,7 +588,7 @@ async fn review_frees_the_pointer_before_showing_the_prompt_and_requires_the_mat
 }
 
 #[tokio::test]
-async fn changing_the_focus_or_target_pixels_blocks_confirm_and_discards_the_proposal() {
+async fn changing_the_focus_or_target_pixels_reproposes_instead_of_discarding() {
     for focus_changed in [true, false] {
         let io = Arc::new(Harness::default());
         let control = io.start().await;
@@ -598,14 +598,24 @@ async fn changing_the_focus_or_target_pixels_blocks_confirm_and_discards_the_pro
         } else {
             io.pixel.store(255, Ordering::Relaxed);
         }
+        // Drift must not execute against a changed screen, but it also
+        // must not discard the task: the same action is re-proposed
+        // against the fresh frame for one more confirmation.
         let result = control.confirm_review(id).await.unwrap();
-        assert_eq!(result, ResultMsg::Failed(ERR_DRIFT_CANCELLED.into()));
-        let paused = control.status().await.unwrap();
-        assert_eq!(paused.state, SessionState::Paused);
-        assert_eq!(paused.review_id, None);
-        control.resume().await.unwrap();
-        assert!(control.confirm_review(id).await.is_err());
+        assert!(
+            matches!(&result, ResultMsg::Nack { reason, .. }
+                if reason.contains("confirmation requested again")),
+            "{result:?}"
+        );
         assert!(io.applied.lock().unwrap().is_empty());
+        let again = control.status().await.unwrap();
+        assert_eq!(again.state, SessionState::Reviewing);
+        let new_id = again.review_id.unwrap();
+        assert_ne!(new_id, id);
+        // Confirming the re-proposal executes the original action.
+        let result = control.confirm_review(new_id).await.unwrap();
+        assert!(!matches!(result, ResultMsg::Failed(_)), "{result:?}");
+        assert_eq!(io.applied.lock().unwrap().len(), 1);
     }
 }
 
@@ -621,7 +631,9 @@ async fn timeout_does_not_execute_and_late_confirmation_cannot_revive_review() {
     tokio::time::advance(config().review_timeout - Duration::from_millis(1)).await;
     assert_eq!(control.status().await.unwrap().review_id, Some(id));
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert_eq!(control.status().await.unwrap().state, SessionState::Paused);
+    // Expiry refuses the action without pausing/dropping the session.
+    assert_ne!(control.status().await.unwrap().state, SessionState::Paused);
+    assert_eq!(control.status().await.unwrap().review_id, None);
     assert!(control.confirm_review(id).await.is_err());
     io.hud.push(OverlayEvent::ConfirmClicked(id));
     tokio::time::advance(Duration::from_secs(30)).await;
@@ -666,9 +678,16 @@ async fn cancellation_paths_discard_reviews_but_normal_use_does_not() {
             }
             _ => io.physical(key("Escape")),
         }
-        let status = until_state(&control, SessionState::Paused).await;
-        assert_eq!(status.review_id, None);
-        control.resume().await.unwrap();
+        if event == 1 {
+            // Cancel button = refuse this action; session not paused.
+            let status = control.status().await.unwrap();
+            assert_ne!(status.state, SessionState::Paused);
+            assert_eq!(status.review_id, None);
+        } else {
+            let status = until_state(&control, SessionState::Paused).await;
+            assert_eq!(status.review_id, None);
+            control.resume().await.unwrap();
+        }
         assert!(control.confirm_review(id).await.is_err());
     }
     assert!(io.applied.lock().unwrap().is_empty());
@@ -1542,6 +1561,43 @@ async fn withdrawn_brain_tool_stays_in_review_but_cannot_be_confirmed() {
         assert!(io.applied.lock().unwrap().is_empty());
         assert!(ctx.cancellation_token.is_cancelled());
     }
+}
+
+#[tokio::test]
+async fn brain_tool_result_is_held_until_confirmation_resolves() {
+    // Regression (Aly, 2026-12-19): an interim "awaiting confirmation"
+    // tool result consumed the model tool call, so the real result
+    // after approval was dropped and the model forgot the task.
+    let io = duplex_harness();
+    let control = io.start().await;
+    control.command("امسح اللي كتبته".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+    let command_id = queue_brain_update(&io, &control, delete()).await;
+    let waiting = until_state(&control, SessionState::Reviewing).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // No tool result yet: the call is still open while Aly decides.
+    assert_eq!(io.brain_inputs.lock().unwrap().len(), 2);
+    assert!(io.applied.lock().unwrap().is_empty());
+    let result = control
+        .confirm_review(waiting.review_id.unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(result, ResultMsg::Executed { .. }), "{result:?}");
+    assert_eq!(io.applied.lock().unwrap().len(), 1);
+    // Exactly one final tool result, for the original call, plus the
+    // post-action observation: the model can continue the same task.
+    until_inputs(&io, 4).await;
+    let inputs = io.brain_inputs.lock().unwrap();
+    let results: Vec<_> = inputs
+        .iter()
+        .filter(|input| matches!(input, BrainInput::ToolResult { .. }))
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert!(matches!(
+        results[0],
+        BrainInput::ToolResult { command_id: id, result: ResultMsg::Executed { .. } }
+            if id == &command_id
+    ));
 }
 
 #[tokio::test]
@@ -3574,10 +3630,18 @@ async fn instant_urls_use_the_native_launcher_and_require_destructive_review() {
         .unwrap();
     let review = control.status().await.unwrap().review_id.unwrap();
     io.window.store(1, Ordering::Relaxed);
-    assert_eq!(
+    // Drift re-proposes instead of executing or discarding; the owner
+    // then cancels deliberately, which pauses.
+    assert!(matches!(
         control.confirm_review(review).await.unwrap(),
-        ResultMsg::Failed(ERR_DRIFT_CANCELLED.into())
-    );
+        ResultMsg::Nack { .. }
+    ));
+    let reproposed = control.status().await.unwrap();
+    assert_eq!(reproposed.state, SessionState::Reviewing);
+    control
+        .cancel_review(reproposed.review_id.unwrap())
+        .await
+        .unwrap();
     assert_eq!(control.status().await.unwrap().state, SessionState::Paused);
     assert_eq!(
         fs::read_to_string(&log).unwrap(),

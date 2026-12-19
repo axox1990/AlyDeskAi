@@ -29,14 +29,22 @@ pub(super) struct Pending {
     /// probing) must not brick local control until a HUD resume.
     pub remote: bool,
     pub prior_state: SessionState,
-    tool_id: Option<String>,
+    /// The brain destination held across the confirmation round-trip.
+    /// The tool result is sent only once, with the final outcome
+    /// (executed / refused / expired): sending an interim
+    /// "awaiting confirmation" result consumed the model tool call, so
+    /// the real result after approval was dropped and the model forgot
+    /// the task it had just been approved to do.
+    reply: Destination,
+    /// Screen-drift re-proposals of this same action (bounded).
+    reproposals: u8,
     withdrawn: bool,
 }
 
 impl Pending {
     pub(super) fn withdraw(&mut self, id: Option<&str>) {
         // A model may withdraw its own proposal. The prompt belongs to the user.
-        if let Some(tool) = &self.tool_id
+        if let Some(tool) = &self.reply.command_id
             && id.is_none_or(|id| id == tool)
         {
             self.withdrawn = true;
@@ -99,7 +107,12 @@ impl Owner {
             kind: PendingKind::Update(update),
             remote,
             prior_state,
-            tool_id: reply.command_id.take(),
+            reply: Destination {
+                command_id: reply.command_id.take(),
+                queued: reply.queued,
+                ..Destination::default()
+            },
+            reproposals: 0,
             withdrawn: false,
         });
         let _ = self.events.send(SessionEvent::Review {
@@ -151,7 +164,8 @@ impl Owner {
             },
             remote: true,
             prior_state,
-            tool_id: None,
+            reply: Destination::default(),
+            reproposals: 0,
             withdrawn: false,
         });
         let _ = self.events.send(SessionEvent::Review {
@@ -239,7 +253,74 @@ impl Owner {
         pending.fail_observe(ControlError::InvalidRequest(
             "owner did not confirm the remote request in time".into(),
         ));
+        let brain_reply = std::mem::take(&mut pending.reply);
+        if brain_reply.command_id.is_some() {
+            self.respond(
+                brain_reply,
+                Ok(ResultMsg::Failed(
+                    "Owner did not confirm in time; action not executed".into(),
+                )),
+            );
+        }
         self.report_error("Remote request expired without owner confirmation.");
+        let _ = self.present().await;
+    }
+
+    /// A local (owner-command) confirmation reached its deadline
+    /// unconfirmed: refuse just that action, tell the brain the final
+    /// outcome, and keep the task alive instead of pausing the whole
+    /// session and dropping the conversation.
+    pub(super) async fn expire_local_review(&mut self) {
+        let Some(mut pending) = self.pending.take() else {
+            return;
+        };
+        self.status.review_id = None;
+        self.status.state = pending.prior_state;
+        pending.fail_observe(ControlError::InvalidRequest(
+            "owner did not confirm in time".into(),
+        ));
+        let brain_reply = std::mem::take(&mut pending.reply);
+        let _ = self.events.send(SessionEvent::Note(
+            "⏰ وقت التأكيد خلص، فما نفذتش الإجراء. لو لسه عايزه قولي وأنا أطلبه تاني.".to_string(),
+        ));
+        self.renew_dialogue_deadline();
+        if brain_reply.command_id.is_some() {
+            self.respond(
+                brain_reply,
+                Ok(ResultMsg::Failed(
+                    "Owner did not confirm in time; action not executed. Ask again if still needed."
+                        .into(),
+                )),
+            );
+        }
+        let _ = self.present().await;
+    }
+
+    /// The owner refused this action (Cancel button): final outcome to
+    /// the brain, prior state restored, task continues.
+    pub(super) async fn refuse_review(&mut self, id: u64) {
+        if self.status.review_id != Some(id) {
+            return;
+        }
+        let Some(mut pending) = self.pending.take() else {
+            return;
+        };
+        self.status.review_id = None;
+        self.status.state = pending.prior_state;
+        pending.fail_observe(ControlError::InvalidRequest(
+            "owner refused the action".into(),
+        ));
+        let brain_reply = std::mem::take(&mut pending.reply);
+        self.renew_dialogue_deadline();
+        if brain_reply.command_id.is_some() {
+            self.respond(
+                brain_reply,
+                Ok(ResultMsg::Failed(
+                    "Owner refused this action; do not retry it. Continue the rest of the task or report."
+                        .into(),
+                )),
+            );
+        }
         let _ = self.present().await;
     }
 
@@ -343,7 +424,7 @@ impl Owner {
         mut reply: Destination,
         result: Result<Gate, ControlError>,
     ) {
-        let Some(pending) = self.pending.take() else {
+        let Some(mut pending) = self.pending.take() else {
             // Recheck arrived with no active review: fail closed.
             self.respond(
                 reply,
@@ -358,7 +439,7 @@ impl Owner {
             self.refuse_withdrawn(reply).await;
             return;
         }
-        let PendingKind::Update(update) = pending.kind else {
+        if !matches!(pending.kind, PendingKind::Update(_)) {
             // Observe reviews never reach recheck; fail closed if one does.
             let _ = self.interrupt(Paused, "review_desync").await;
             self.respond(
@@ -366,9 +447,52 @@ impl Owner {
                 Err(ControlError::InvalidRequest("No matching review".into())),
             );
             return;
+        }
+        // Screen drifted between proposal and approval (caret blink,
+        // clock, the panel itself expanding under the pointer): the
+        // approved action must not run against a changed screen, but
+        // discarding it and pausing the session made the tool forget
+        // the task. Re-propose the SAME action against the fresh frame
+        // for one more confirmation, bounded so it cannot loop.
+        if matches!(result, Ok(Gate::Block(_)))
+            && pending.reproposals < 3
+            && Instant::now() < pending.prompt.deadline + self.config.review_timeout
+        {
+            pending.reproposals += 1;
+            self.status.next_seq += 1;
+            let review_id = self.status.next_seq - 1;
+            pending.prompt.review_id = review_id;
+            pending.prompt.deadline = Instant::now()
+                + if pending.remote {
+                    self.config.review_timeout.max(REMOTE_REVIEW_TIMEOUT)
+                } else {
+                    self.config.review_timeout
+                };
+            if !pending.prompt.summary.starts_with("الشاشة اتغيرت") {
+                pending.prompt.summary =
+                    format!("الشاشة اتغيرت، أكد تاني: {}", pending.prompt.summary);
+            }
+            self.status.state = Reviewing;
+            self.status.review_id = Some(review_id);
+            let _ = self.events.send(SessionEvent::Review {
+                review_id,
+                summary: pending.prompt.summary.clone(),
+            });
+            self.pending = Some(pending);
+            self.renew_dialogue_deadline();
+            let _ = self.present().await;
+            self.respond(
+                reply,
+                Ok(self.nack("Screen changed; confirmation requested again")),
+            );
+            return;
+        }
+        let PendingKind::Update(update) = pending.kind else {
+            unreachable!("checked above")
         };
-        reply.command_id = pending.tool_id;
+        reply.command_id = pending.reply.command_id;
         self.status.review_id = None;
+        self.renew_dialogue_deadline();
         let result = match result {
             Ok(Gate::Allow) if Instant::now() < pending.prompt.deadline => {
                 self.status.state = Running;
@@ -391,7 +515,18 @@ impl Owner {
             Ok(_) => Ok(ResultMsg::Failed("Review expired".into())),
             Err(err) => Err(err),
         };
-        let _ = self.interrupt(Paused, "review_failed").await;
+        if matches!(result, Err(_)) {
+            // Capture/infrastructure failure: pause as before, the
+            // desktop itself is not trustworthy right now.
+            let _ = self.interrupt(Paused, "review_failed").await;
+            self.respond(reply, result);
+            return;
+        }
+        // Final outcome to the brain, prior state restored: a failed
+        // recheck refuses this action, it does not pause the session
+        // or drop the conversation.
+        self.status.state = pending.prior_state;
         self.respond(reply, result);
+        let _ = self.present().await;
     }
 }

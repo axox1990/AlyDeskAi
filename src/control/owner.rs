@@ -225,18 +225,14 @@ impl Owner {
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
                     if self.pending.as_ref().is_some_and(|pending| pending.remote) {
                         self.expire_remote_review().await;
+                    } else if has_pending {
+                        // Refuse just the unconfirmed action and tell the
+                        // brain; pausing here dropped the whole task.
+                        self.expire_local_review().await;
                     } else {
                         self.pause_with_error(
-                            if has_pending {
-                                "Confirmation expired. The action was cancelled.".into()
-                            } else {
-                                ModelError::DeadlineExceeded.to_string()
-                            },
-                            if has_pending {
-                                "confirmation_expired"
-                            } else {
-                                "model_deadline"
-                            },
+                            ModelError::DeadlineExceeded.to_string(),
+                            "model_deadline",
                         )
                         .await;
                     }
@@ -427,7 +423,7 @@ impl Owner {
                 self.confirm_review(id, Destination::default()).await
             }
             OverlayEvent::CancelClicked(id) => {
-                let _ = self.cancel_review(id).await;
+                self.refuse_review(id).await;
             }
             OverlayEvent::SubmitCommand(text) => {
                 if self.status.state == Editing {

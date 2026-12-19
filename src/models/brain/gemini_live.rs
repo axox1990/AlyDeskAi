@@ -637,6 +637,11 @@ fn promises_action(text: &str) -> bool {
         "سوف أقوم",
         "سوف أبدأ",
         "هنفذ",
+        "هكمل",
+        "سأكمل",
+        "هكتب باقي",
+        "i will continue",
+        "i'll continue",
         "هجهز",
         "هبدأ",
         "هعمل",
@@ -1208,7 +1213,7 @@ impl Session {
                 // Announced-but-did-nothing turn: keep the socket open and
                 // make the model actually call a tool instead of ending
                 // the turn on a promise (the observed Excel failure).
-                if self.user_spoke && self.tool_calls_turn == 0 && promised && self.nudges < 2 {
+                if self.user_spoke && promised && self.nudges < 2 {
                     self.nudge_pending = true;
                 } else {
                     events.emit(BrainEvent::Finished).await?;
@@ -1316,9 +1321,11 @@ mod tests {
 
     #[test]
     fn frozen_memory_setup_has_no_resumption_or_compression() {
-        // Default (frozen): the basic path declares tools only.
-        let live = fixture_live();
-        assert!(!live.memory_enabled);
+        // Opted out: the basic path declares tools only. (Memory is ON
+        // by default since 2026-12-19; fixture_live reflects that.)
+        let mut live = fixture_live();
+        assert!(live.memory_enabled);
+        live.memory_enabled = false;
         let setup = live.setup_message(true, Some("handle-1"), false);
         assert!(setup["setup"].get("sessionResumption").is_none());
         assert!(setup["setup"].get("contextWindowCompression").is_none());

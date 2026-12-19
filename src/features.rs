@@ -1,10 +1,9 @@
-//! Frozen subsystems (2026-12-19 diagnosis, agreed with Aly): session
-//! memory/resumption and provider failover stay in the code but are OFF
-//! by default until the basic control path is proven on Aly's laptop
-//! (Excel A1=99 in front of him). Each can be re-enabled explicitly:
-//!
-//! - `ALYDESKAI_ENABLE_SESSION_MEMORY=1` — Gemini Live session
-//!   resumption handle, context compression and local transcript replay.
+//! Session memory/resumption was frozen OFF until the basic control
+//! path was proven on Aly's laptop; it executed in Excel in front of
+//! him on 2026-12-19, and unreliable conversation memory was his next
+//! reported defect, so memory is now ON by default
+//! (`ALYDESKAI_ENABLE_SESSION_MEMORY=0` opts out). Provider failover
+//! stays frozen OFF by default and can be re-enabled explicitly:
 //! - `ALYDESKAI_ENABLE_PROVIDER_FAILOVER=1` — automatic switch to the
 //!   next configured provider when the primary brain fails before
 //!   responding.
@@ -26,11 +25,18 @@ fn flag(name: &str) -> bool {
 }
 
 /// Gemini Live conversation memory / session resumption / transcript
-/// replay. Frozen OFF by default.
+/// replay. ON by default since basic execution was proven on Aly's
+/// laptop (2026-12-19); `ALYDESKAI_ENABLE_SESSION_MEMORY=0` opts out.
 pub fn session_memory_enabled() -> bool {
-    MEMORY_OVERRIDE
-        .with(|cell| cell.get())
-        .unwrap_or_else(|| flag("ALYDESKAI_ENABLE_SESSION_MEMORY"))
+    MEMORY_OVERRIDE.with(|cell| cell.get()).unwrap_or_else(|| {
+        !matches!(
+            std::env::var("ALYDESKAI_ENABLE_SESSION_MEMORY")
+                .or_else(|_| std::env::var("MUSADESK_ENABLE_SESSION_MEMORY"))
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref(),
+            Ok("0" | "false" | "no" | "off")
+        )
+    })
 }
 
 thread_local! {
@@ -56,9 +62,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_by_default() {
+    fn memory_on_failover_frozen_by_default() {
         // The test environment sets neither flag.
-        assert!(!session_memory_enabled());
+        assert!(session_memory_enabled());
         assert!(!provider_failover_enabled());
     }
 }

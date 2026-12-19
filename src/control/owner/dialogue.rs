@@ -521,6 +521,16 @@ impl Owner {
         }
     }
 
+    /// The model deadline is an inactivity budget, not a whole-task
+    /// budget: a multi-step task (or one waiting on confirmation)
+    /// legitimately runs longer than one model timeout. Renew it on
+    /// every brain event and every tool result delivered.
+    pub(super) fn renew_dialogue_deadline(&mut self) {
+        if let Some(brain) = &mut self.dialogue {
+            brain.deadline = Instant::now() + self.config.model_timeout;
+        }
+    }
+
     pub(super) fn respond(
         &mut self,
         reply: Destination,
@@ -529,6 +539,7 @@ impl Owner {
         if let Ok(ResultMsg::Executed { timings, .. }) = &mut result {
             timings.queued = reply.queued;
         }
+        self.renew_dialogue_deadline();
         if let (Some(command_id), Some(brain)) = (reply.command_id, &mut self.dialogue)
             && !brain.eof
             && !brain.input.is_closed()
@@ -576,6 +587,7 @@ impl Owner {
     }
 
     pub(super) async fn brain_event(&mut self, step: Result<BrainStep, String>) {
+        self.renew_dialogue_deadline();
         if let Some(brain) = &mut self.dialogue {
             brain.last_event_at = Instant::now();
             brain.watchdog_warned = false;

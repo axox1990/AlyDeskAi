@@ -213,7 +213,7 @@ impl Default for ControlConfig {
         Self {
             deadband_px: 6.,
             double_escape_window: Duration::from_millis(400),
-            review_timeout: Duration::from_secs(10),
+            review_timeout: Duration::from_secs(60),
             model_timeout: Duration::from_secs(60),
             capture: CaptureRequest::default(),
         }
