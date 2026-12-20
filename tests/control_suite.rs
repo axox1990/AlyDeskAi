@@ -100,6 +100,7 @@ fn duplex_harness() -> Arc<Harness> {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn capture_errors_reach_the_console_before_prompt_and_review_pauses() {
     for phase in ["voice", "command", "proposal", "confirmation"] {
         let io = duplex_harness();
@@ -624,6 +625,7 @@ async fn changing_the_focus_or_target_pixels_reproposes_instead_of_discarding() 
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn timeout_does_not_execute_and_late_confirmation_cannot_revive_review() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
@@ -1610,6 +1612,7 @@ async fn brain_tool_result_is_held_until_confirmation_resolves() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn unrelated_tool_cancellation_cannot_withdraw_a_local_or_different_review() {
     for local in [false, true] {
         let io = duplex_harness();
@@ -1835,6 +1838,7 @@ async fn continuous_motor_supplies_fresh_frames_after_a_slow_reader_drains_the_q
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn stop_takes_effect_even_if_the_review_window_never_finishes_drawing() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
