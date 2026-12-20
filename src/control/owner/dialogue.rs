@@ -351,7 +351,25 @@ impl Owner {
         } else {
             "🎙 سمعتك، بشتغل…"
         };
+        // Per-application memory (Aly 2026-12-20): park the previous
+        // app's context, load this app's saved memory when Aly returns
+        // to it, and record the command under the app in front.
+        let active_window = self.last.as_ref().and_then(|o| o.active_window.clone());
+        let app_key = super::super::app_memory::key_for(active_window.as_ref()).map(|(key, _)| key);
+        let switched = app_key.is_some() && app_key != self.current_app_key;
+        if app_key.is_some() {
+            self.current_app_key = app_key;
+        }
+        super::super::app_memory::record(active_window.as_ref(), &format!("طلب علي: {text}"));
         let Some(update) = instant else {
+            let text = if switched {
+                match super::super::app_memory::recall(active_window.as_ref()) {
+                    Some(memory) => format!("{memory}{text}"),
+                    None => text,
+                }
+            } else {
+                text
+            };
             self.prepare_brain(BrainInput::Text(text), reply, ack);
             return;
         };

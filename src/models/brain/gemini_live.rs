@@ -218,7 +218,12 @@ impl Live {
                 "Gemini Live requires a WebSocket endpoint".into(),
             ));
         }
-        let model = profile.model.as_deref().unwrap_or("gemini-4-live");
+        // gemini-live-1 (GA 2026-12-16) is Google's production Live model
+        // with stronger multi-step tool completion; gemini-4-live stays
+        // the setup-failure fallback below. Aly asked 2026-12-20 whether
+        // an old model explained rambling complex tasks — it was current
+        // but no longer the best available.
+        let model = profile.model.as_deref().unwrap_or("gemini-live-1");
         Ok(Self {
             motor,
             policy,
@@ -244,9 +249,20 @@ impl Live {
     /// `setupComplete`, so a strict server-side schema compiler cannot
     /// brick the session silently. Transcription, the system instruction
     /// and the tools themselves stay in both shapes.
+    #[cfg(test)]
     fn setup_message(&self, brain: bool, handle: Option<&str>, compat: bool) -> Value {
+        self.setup_message_for(&self.model, brain, handle, compat)
+    }
+
+    fn setup_message_for(
+        &self,
+        model: &str,
+        brain: bool,
+        handle: Option<&str>,
+        compat: bool,
+    ) -> Value {
         let mut setup = json!({
-            "model":self.model, "generationConfig":{"responseModalities":["AUDIO"]},
+            "model":model, "generationConfig":{"responseModalities":["AUDIO"]},
             "inputAudioTranscription":{}, "outputAudioTranscription":{},
             // Brain: act-don't-explain role + screen-content guard.
             // Speech-only: guard only, it has no tools to act with.
@@ -336,12 +352,24 @@ impl Live {
         handle: Option<&str>,
         compat: bool,
     ) -> Result<Socket, ModelError> {
+        self.connect_setup_model(&self.model.clone(), brain, handle, compat)
+            .await
+    }
+
+    async fn connect_setup_model(
+        &self,
+        model: &str,
+        brain: bool,
+        handle: Option<&str>,
+        compat: bool,
+    ) -> Result<Socket, ModelError> {
         crate::diag::log(&format!(
             "live_connect_attempt compat={compat} brain={brain} resumption_handle={}",
             handle.is_some()
         ));
         let mut socket = self.transport.connect_with_retry("", true).await?;
-        let setup = self.setup_message(brain, handle, compat);
+        crate::diag::log(&format!("live_model={model}"));
+        let setup = self.setup_message_for(model, brain, handle, compat);
         let tools = setup["setup"]["tools"][0]["functionDeclarations"]
             .as_array()
             .map_or(0, Vec::len);
@@ -429,10 +457,27 @@ impl Live {
                     }
                     Err(second) => {
                         crate::diag::log(&format!("live_setup_failed compat=true error={second}"));
-                        return Err(ModelError::Transport(format!(
-                            "Gemini Live setup failed: {second} \
-                             (first setup attempt also failed: {first})"
-                        )));
+                        // Last resort: previous production Live model.
+                        if self.model != "models/gemini-4-live" {
+                            if let Ok(socket) = self
+                                .connect_setup_model("models/gemini-4-live", brain, None, true)
+                                .await
+                            {
+                                crate::diag::log("live_setup_fallback_model_succeeded");
+                                self.memory.lock().unwrap().handle = None;
+                                (socket, true)
+                            } else {
+                                return Err(ModelError::Transport(format!(
+                                    "Gemini Live setup failed: {second} \
+                                     (first setup attempt also failed: {first})"
+                                )));
+                            }
+                        } else {
+                            return Err(ModelError::Transport(format!(
+                                "Gemini Live setup failed: {second} \
+                                 (first setup attempt also failed: {first})"
+                            )));
+                        }
                     }
                 }
             }

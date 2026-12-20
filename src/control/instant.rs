@@ -73,9 +73,15 @@ pub(super) async fn execute(
             .await?
         }
         Update::SemanticAction { intent, target, .. } if intent == "cash_table" => {
-            // Deterministic keyboard-only cash-register table (Aly
-            // 2026-12-20: model clicked randomly, hit the taskbar, then
-            // claimed Excel was not responding). No mouse at all.
+            // Deterministic formatted cash-register table (Aly
+            // 2026-12-20: headers landed in ONE cell, then the model
+            // shuffled them, with no formatting at all). Every header
+            // is written by explicit F5 Go To to its own cell — Tab
+            // direction on RTL sheets is never trusted — then the
+            // range becomes a real Excel Table (Ctrl+T: banding +
+            // filters), headers bold, money columns number-formatted,
+            // and the balance column carries a running formula.
+            // Keyboard only, no mouse, no model.
             let Some(before) = ensure_spreadsheet(work).await? else {
                 return Ok(ResultMsg::Failed(
                     "ما لقيتش نافذة إكسل مفتوحة أفعّلها، ما عملتش الجدول. افتح إكسل وكرر الأمر."
@@ -83,28 +89,75 @@ pub(super) async fn execute(
                 ));
             };
             let id = before.observation_id;
-            let key = |chord: Vec<String>| Primitive::Key { chord };
-            let _ = work
-                .apply(id, key(vec!["Ctrl".into(), "Home".into()]))
-                .await?;
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let key = |chord: &[&str]| Primitive::Key {
+                chord: chord.iter().map(|k| (*k).to_owned()).collect(),
+            };
+            let pause = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+            // Go To a named cell/range, direction-proof on RTL sheets.
+            macro_rules! goto {
+                ($cell:expr) => {{
+                    let _ = work.apply(id, key(&["F5"])).await?;
+                    pause(300).await;
+                    let _ = work.apply(id, Primitive::Text($cell.to_owned())).await?;
+                    let _ = work.apply(id, key(&["Enter"])).await?;
+                    pause(200).await;
+                }};
+            }
+            macro_rules! write {
+                ($cell:expr, $value:expr) => {{
+                    goto!($cell);
+                    let _ = work.apply(id, Primitive::Text($value.to_owned())).await?;
+                    let _ = work.apply(id, key(&["Enter"])).await?;
+                    pause(120).await;
+                }};
+            }
             if !target.is_empty() {
-                let _ = work.apply(id, Primitive::Text(target.clone())).await?;
-                let _ = work.apply(id, key(vec!["Enter".into()])).await?;
-                // Enter moved down one row in column A; headers go here.
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                write!("A1", target.clone());
             }
-            for (i, header) in ["التاريخ", "البيان", "الوارد", "الصادر", "الرصيد"]
-                .iter()
-                .enumerate()
-            {
-                let _ = work
-                    .apply(id, Primitive::Text((*header).to_owned()))
-                    .await?;
-                let chord = if i < 4 { "Tab" } else { "Enter" };
-                let _ = work.apply(id, key(vec![chord.into()])).await?;
-                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            for (cell, header) in [
+                ("A2", "التاريخ"),
+                ("B2", "البيان"),
+                ("C2", "الوارد"),
+                ("D2", "الصادر"),
+                ("E2", "الرصيد"),
+            ] {
+                write!(cell, header);
             }
+            // Running balance, separator-free formula (no list
+            // separator to clash with regional settings), filled down.
+            write!("E3", "=SUM(C$3:C3)-SUM(D$3:D3)");
+            goto!("E3");
+            let _ = work.apply(id, key(&["Ctrl", "c"])).await?;
+            pause(120).await;
+            goto!("E4:E32");
+            let _ = work.apply(id, key(&["Ctrl", "v"])).await?;
+            pause(200).await;
+            let _ = work.apply(id, key(&["Escape"])).await?;
+            // Money columns: thousands + 2 decimals.
+            goto!("C3:E32");
+            let _ = work.apply(id, key(&["Ctrl", "Shift", "1"])).await?;
+            pause(150).await;
+            // Real Excel Table over headers + 30 rows: banding, filters.
+            goto!("A2:E32");
+            let _ = work.apply(id, key(&["Ctrl", "t"])).await?;
+            pause(500).await;
+            let _ = work.apply(id, key(&["Enter"])).await?;
+            pause(400).await;
+            // Bold title + headers (Table style already bands the body).
+            goto!("A1:E2");
+            let _ = work.apply(id, key(&["Ctrl", "b"])).await?;
+            pause(150).await;
+            // Freeze below the header row so it stays while scrolling.
+            goto!("A3");
+            let _ = work.apply(id, key(&["Alt", "w"])).await?;
+            pause(250).await;
+            let _ = work.apply(id, key(&["f"])).await?;
+            pause(250).await;
+            let _ = work.apply(id, key(&["f"])).await?;
+            pause(250).await;
+            // Land on the first data cell, ready for entry, and verify
+            // with a fresh capture before reporting done.
+            goto!("A3");
             work.capture(work.capture_request.clone()).await?;
             Receipt {
                 observation_id: id,
@@ -325,7 +378,9 @@ fn parse_write_cell(text: &str) -> Option<Update> {
 fn parse_cash_table(text: &str) -> Option<Update> {
     let normalized = normalize_digits(text);
     let flat = normalized.replace('ى', "ي").replace('ة', "ه");
-    if !(flat.contains("جدول") && flat.contains("الصندوق")) {
+    if !(flat.contains("جدول")
+        && (flat.contains("الصندوق") || flat.contains("حركات") || flat.contains("تسجيل")))
+    {
         return None;
     }
     const MONTHS: &[&str] = &[

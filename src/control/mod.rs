@@ -9,6 +9,7 @@ use tokio::{
     time::Instant,
 };
 
+mod app_memory;
 mod canvas;
 mod gate;
 mod instant;

@@ -131,6 +131,8 @@ pub(super) struct Owner {
     has_partial: bool,
     review_observation: Option<u64>,
     instant_turn: bool,
+    /// App/window whose saved memory is currently loaded (app_memory).
+    current_app_key: Option<String>,
     /// The instant command was typed locally by the owner, not heard
     /// through speech recognition. Only typed instant URLs may skip
     /// review (see `gate::instant_url_downgrade`).
@@ -182,6 +184,7 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
+            current_app_key: None,
             instant_owner_typed: false,
             audio_queue: VecDeque::new(),
             dialogue: None,
