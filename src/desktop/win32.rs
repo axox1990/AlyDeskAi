@@ -11,12 +11,10 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
-        System::Threading::GetCurrentThreadId,
+        System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            Input::KeyboardAndMouse::{
-                AttachThreadInput, GetAsyncKeyState, SetActiveWindow, VK_LBUTTON, VK_RBUTTON,
-            },
+            Input::KeyboardAndMouse::{GetAsyncKeyState, SetActiveWindow, VK_LBUTTON, VK_RBUTTON},
             WindowsAndMessaging::*,
         },
     },
