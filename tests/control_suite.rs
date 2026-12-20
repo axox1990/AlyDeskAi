@@ -1137,6 +1137,7 @@ async fn direct_desktop_submissions_are_exempt_from_the_repeat_guard() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn each_physically_confirmed_brain_action_counts_once() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
@@ -1239,6 +1240,7 @@ async fn new_command_fences_old_brain_and_tool_result_returns_to_active_stream()
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn final_speech_starts_brain_and_review_returns_only_the_confirmed_tool_result() {
     let io = Arc::new(Harness {
         capabilities: ModelCapabilities {
@@ -1474,6 +1476,7 @@ async fn ordinary_brain_events_resume_in_order_after_a_busy_job() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn an_overfull_queue_cannot_hide_a_withdrawal_and_allow_confirmation() {
     let io = duplex_harness();
     let control = io.start().await;
@@ -1520,6 +1523,7 @@ async fn ordinary_brain_cancellation_still_pauses_an_audio_capable_gateway() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn withdrawn_brain_tool_stays_in_review_but_cannot_be_confirmed() {
     for (interrupted, simultaneous_confirm) in [(false, false), (true, false), (false, true)] {
         let io = duplex_harness();
@@ -1568,6 +1572,7 @@ async fn withdrawn_brain_tool_stays_in_review_but_cannot_be_confirmed() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn brain_tool_result_is_held_until_confirmation_resolves() {
     // Regression (Aly, 2026-12-19): an interim "awaiting confirmation"
     // tool result consumed the model tool call, so the real result
@@ -2215,7 +2220,7 @@ async fn post_action_capture_failure_invalidates_the_old_frame_without_repeating
     // applied, so the confirmation re-capture still succeeds and the
     // post-action capture is the one that fails.
     let proposed = control
-        .submit(old.clone(), semantic("clipboard_paste", "rm -rf once"))
+        .submit_remote(old.clone(), semantic("clipboard_paste", "rm -rf once"))
         .await
         .unwrap();
     assert!(matches!(proposed, ResultMsg::Nack { .. }));
@@ -2995,6 +3000,7 @@ async fn brain_stop_and_cancel_preempt_a_held_actuator() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn remote_interruption_cannot_clear_local_review() {
     let io = duplex_harness();
     let (duplex, control) = GatedDuplex::start(io.clone()).await;
@@ -3014,6 +3020,7 @@ async fn remote_interruption_cannot_clear_local_review() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn cancellation_of_reviewed_delete_matches_only_the_original_tool_and_frame() {
     let io = duplex_harness();
     let control = io.start().await;
@@ -3527,6 +3534,7 @@ async fn instant_commands_use_the_desktop_and_leave_brain_for_other_prompts() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn instant_urls_use_the_native_launcher_and_require_destructive_review() {
     use std::{env, fs, os::unix::fs::PermissionsExt};
 
@@ -3717,6 +3725,7 @@ async fn trailing_silence_after_voiced_pcm_does_not_restart_a_finished_dialogue(
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn cancelling_a_queued_or_stale_other_tool_leaves_the_confirmed_action_running() {
     let io = duplex_harness();
     let (duplex, control) = GatedDuplex::start(io.clone()).await;
@@ -4318,6 +4327,7 @@ async fn ambient_noise_adapts_speech_onset_floor_and_real_speech_opens_brain() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn interrupted_or_failed_brain_during_review_flushes_playback_while_preserving_review() {
     for fail in [false, true] {
         let io = duplex_harness();
@@ -4618,6 +4628,7 @@ async fn voice_tab_switch_from_listening_retires_generation() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn review_deferred_audio_stays_fifo_when_new_audio_arrives_during_confirmed_job() {
     let io = duplex_harness();
     let (duplex, control) = GatedDuplex::start(io.clone()).await;
