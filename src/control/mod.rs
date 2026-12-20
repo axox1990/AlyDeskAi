@@ -273,7 +273,7 @@ enum Request {
     /// `remote` = relay-origin: every action is held for owner
     /// confirmation, not only gate-classified destructive ones, and
     /// remembered approvals never downgrade it.
-    Submit(Instant, Envelope, Update, Reply<ResultMsg>, bool),
+    Submit(Instant, Envelope, Update, Reply<ResultMsg>, bool, bool),
 }
 
 /// Clones address the same owner. Only start_control creates a session.
@@ -353,7 +353,17 @@ impl ControlHandle {
         envelope: Envelope,
         update: Update,
     ) -> Result<ResultMsg, ControlError> {
-        self.submit_origin(envelope, update, false).await
+        self.submit_origin(envelope, update, false, false).await
+    }
+
+    /// Local MCP agent submission: destructive steps still confirm;
+    /// only Aly's own bubble/voice commands skip confirmation.
+    pub async fn submit_mcp(
+        &self,
+        envelope: Envelope,
+        update: Update,
+    ) -> Result<ResultMsg, ControlError> {
+        self.submit_origin(envelope, update, false, true).await
     }
 
     /// Relay-origin submission: forced owner review for every action
@@ -364,7 +374,7 @@ impl ControlHandle {
         envelope: Envelope,
         update: Update,
     ) -> Result<ResultMsg, ControlError> {
-        self.submit_origin(envelope, update, true).await
+        self.submit_origin(envelope, update, true, false).await
     }
 
     async fn submit_origin(
@@ -372,6 +382,7 @@ impl ControlHandle {
         envelope: Envelope,
         update: Update,
         remote: bool,
+        mcp: bool,
     ) -> Result<ResultMsg, ControlError> {
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
             return ask(&self.controls, |tx| {
@@ -381,7 +392,7 @@ impl ControlHandle {
         }
         let queued_at = Instant::now();
         ask(&self.requests, |tx| {
-            Request::Submit(queued_at, envelope, update, tx, remote)
+            Request::Submit(queued_at, envelope, update, tx, remote, mcp)
         })
         .await
     }

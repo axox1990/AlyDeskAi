@@ -336,9 +336,9 @@ impl Owner {
                     self.dialogue.as_mut().unwrap().flush_input();
                 }
                 request = requests.recv(), if can_request => match request {
-                    Some(Request::Submit(queued_at, envelope, update, reply, remote)) => {
+                    Some(Request::Submit(queued_at, envelope, update, reply, remote, mcp)) => {
                         let reply = Destination { queued: queued_at.elapsed(), ..reply.into() };
-                        self.submit(envelope, update, reply, remote).await;
+                        self.submit(envelope, update, reply, remote, mcp).await;
                     }
                     Some(Request::Observe(request, reply, remote)) => {
                         if blocked(self.status.state) {
@@ -397,7 +397,7 @@ impl Owner {
                 let _ = reply.send(result);
             }
             Control::Interrupt(envelope, update, reply) => {
-                self.submit(envelope, update, reply.into(), false).await;
+                self.submit(envelope, update, reply.into(), false, false).await;
             }
             Control::Command(text, reply) => self.command(text, Some(reply)).await,
             Control::SetMic(on, reply) => {
@@ -854,10 +854,10 @@ impl Owner {
     /// observation plus recently typed text (stale typing is not context for
     /// a later, unrelated Enter).
     fn gate_context(&self) -> gate::Context<'_> {
-        self.gate_context_for(false)
+        self.gate_context_for(false, false)
     }
 
-    fn gate_context_for(&self, remote: bool) -> gate::Context<'_> {
+    fn gate_context_for(&self, remote: bool, mcp: bool) -> gate::Context<'_> {
         const TYPED_CONTEXT_WINDOW: Duration = Duration::from_secs(120);
         gate::Context {
             active_window: self.last.as_ref().and_then(|o| o.active_window.as_ref()),
@@ -870,6 +870,8 @@ impl Owner {
             // (Aly 2026-12-20); relay-origin stays strict + confirm-all.
             origin: if remote {
                 gate::Origin::Remote
+            } else if mcp {
+                gate::Origin::LocalMcp
             } else {
                 gate::Origin::LocalOwner
             },
@@ -916,6 +918,7 @@ impl Owner {
         update: Update,
         reply: Destination,
         remote: bool,
+        mcp: bool,
     ) {
         if let Some(rejected) = self.reject(&envelope, &update) {
             self.respond(reply, rejected);
@@ -964,7 +967,7 @@ impl Owner {
             &update,
             self.status.next_seq - 1,
             review_timeout,
-            self.gate_context_for(remote),
+            self.gate_context_for(remote, mcp),
         );
         // Relay origin: EVERY action/overlay change is confirmed by the
         // owner, not only gate-classified destructive ones. A compromised
@@ -1038,7 +1041,7 @@ impl Owner {
             return;
         }
         self.note_typed(&update);
-        self.execute(update, reply, !remote);
+        self.execute(update, reply, !remote && !mcp);
     }
 
     fn execute(&mut self, update: Update, reply: Destination, owner_approved: bool) {

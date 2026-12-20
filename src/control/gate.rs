@@ -89,6 +89,7 @@ fn identical(a: &Update, b: &Update) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Origin {
     LocalOwner,
+    LocalMcp,
     #[default]
     Remote,
 }
@@ -755,8 +756,8 @@ pub(super) fn classify_in(
     timeout: Duration,
     context: Context<'_>,
 ) -> Gate {
-    let local = context.origin == Origin::LocalOwner;
-    if local {
+    let local = matches!(context.origin, Origin::LocalOwner | Origin::LocalMcp);
+    if context.origin == Origin::LocalOwner {
         // Aly 2026-12-20: no confirmation messages for his own local
         // commands. Only malformed input is refused.
         if let Update::Ready(Action::Key { chord }) = update
@@ -884,6 +885,8 @@ pub(super) fn classify_in(
     // are confirmed. Remote proposals keep the strict review set (and
     // the owner additionally confirm-alls every remote action).
     let review = if local {
+        // Local MCP agents are not Aly's bubble: destructive steps
+        // still confirm. Only Aly's own commands skip confirmation.
         local_needs_review(update, context)
     } else {
         remote_needs_review(update, context)

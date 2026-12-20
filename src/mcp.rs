@@ -615,7 +615,7 @@ async fn call(
     let outcome = if origin == McpOrigin::RemoteConfirmAll {
         control.submit_remote(header, update).await
     } else {
-        control.submit(header, update).await
+        control.submit_mcp(header, update).await
     }
     .map_err(control_error)?;
     // An executed action changes the screen the observation described, so
