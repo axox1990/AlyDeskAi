@@ -14,7 +14,9 @@ use windows_sys::{
         System::Threading::GetCurrentThreadId,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{
+                AttachThreadInput, GetAsyncKeyState, SetActiveWindow, VK_LBUTTON, VK_RBUTTON,
+            },
             WindowsAndMessaging::*,
         },
     },
