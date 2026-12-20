@@ -4,10 +4,11 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc as std_mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::{
@@ -30,10 +31,93 @@ struct Output {
 }
 
 struct Player {
-    stream: Stream,
+    id: u64,
+    opened: Instant,
     tx: mpsc::Sender<Pcm>,
     error: watch::Receiver<Option<String>>,
     progress: Arc<Progress>,
+}
+
+/// All cpal/WASAPI streams are created, owned and dropped on ONE dedicated
+/// thread. Opening them from varying tokio workers gave
+/// RPC_E_CHANGED_MODE ("Cannot change thread mode after it is set",
+/// os error -2147417850) on Aly's laptop: WASAPI binds a stream to the COM
+/// apartment of its creating thread, and some workers were already STA.
+enum AudioCmd {
+    Capture {
+        tx: mpsc::Sender<Result<Pcm, AudioError>>,
+        failed: mpsc::Sender<AudioError>,
+        reply: std_mpsc::Sender<Result<(), AudioError>>,
+    },
+    OpenPlayer {
+        id: u64,
+        reply: std_mpsc::Sender<Result<PlayerParts, AudioError>>,
+    },
+    DropPlayer(u64),
+    DropAllPlayers,
+}
+
+struct PlayerParts {
+    tx: mpsc::Sender<Pcm>,
+    error: watch::Receiver<Option<String>>,
+    progress: Arc<Progress>,
+}
+
+fn audio_thread() -> &'static std_mpsc::Sender<AudioCmd> {
+    static THREAD: OnceLock<std_mpsc::Sender<AudioCmd>> = OnceLock::new();
+    THREAD.get_or_init(|| {
+        let (tx, rx) = std_mpsc::channel::<AudioCmd>();
+        std::thread::Builder::new()
+            .name("alydeskai-audio".into())
+            .spawn(move || {
+                #[cfg(target_os = "windows")]
+                unsafe {
+                    use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+                    // MTA once, on this thread only; never uninitialize
+                    // while streams may live here.
+                    let _ = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+                }
+                let mut captures: Vec<(mpsc::Sender<Result<Pcm, AudioError>>, Stream)> = Vec::new();
+                let mut players: Vec<(u64, Stream)> = Vec::new();
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(AudioCmd::Capture { tx, failed, reply }) => {
+                            match microphone(tx.clone(), failed) {
+                                Ok(stream) => {
+                                    captures.push((tx, stream));
+                                    let _ = reply.send(Ok(()));
+                                }
+                                Err(error) => {
+                                    let _ = reply.send(Err(error));
+                                }
+                            }
+                        }
+                        Ok(AudioCmd::OpenPlayer { id, reply }) => match Player::open_stream() {
+                            Ok((stream, parts)) => {
+                                players.push((id, stream));
+                                let _ = reply.send(Ok(parts));
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
+                        },
+                        Ok(AudioCmd::DropPlayer(id)) => {
+                            players.retain(|(player_id, _)| *player_id != id);
+                        }
+                        Ok(AudioCmd::DropAllPlayers) => players.clear(),
+                        Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                    captures.retain(|(tx, _)| !tx.is_closed());
+                }
+            })
+            .expect("spawn audio thread");
+        tx
+    })
+}
+
+fn stale_config(error: &str) -> bool {
+    error.contains("no longer valid") || error.contains("configuration")
 }
 
 #[derive(Default)]
@@ -67,15 +151,35 @@ impl AudioBackend for CpalAudio {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         tokio::spawn(async move {
-            let (failed, mut errors) = mpsc::channel(1);
-            let error = match microphone(tx.clone(), failed) {
-                Err(error) => error,
-                Ok(_stream) => tokio::select! {
-                    _ = tx.closed() => return,
-                    Some(error) = errors.recv() => error,
-                },
-            };
-            let _ = tx.send(Err(error)).await;
+            // One rebuild if the device config went stale mid-session.
+            for attempt in 0..2 {
+                let (failed, mut errors) = mpsc::channel(1);
+                let (reply_tx, reply_rx) = std_mpsc::channel();
+                let opened = audio_thread()
+                    .send(AudioCmd::Capture {
+                        tx: tx.clone(),
+                        failed,
+                        reply: reply_tx,
+                    })
+                    .map_err(|_| unavailable("audio thread gone"))
+                    .and_then(|()| {
+                        reply_rx
+                            .recv()
+                            .map_err(|_| unavailable("audio thread gone"))?
+                    });
+                let error = match opened {
+                    Err(error) => error,
+                    Ok(()) => tokio::select! {
+                        _ = tx.closed() => return,
+                        Some(error) = errors.recv() => error,
+                    },
+                };
+                if attempt == 0 && stale_config(&error.to_string()) {
+                    continue;
+                }
+                let _ = tx.send(Err(error)).await;
+                return;
+            }
         });
         capture_stream(rx)
     }
@@ -88,7 +192,17 @@ impl AudioBackend for CpalAudio {
                 if pcm.is_empty() || generation != output.generation {
                     return Ok(());
                 }
-                if output.player.is_none() {
+                if output.player.is_none()
+                    || output
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| player.error.borrow().is_some())
+                {
+                    // Stream config went stale (device changed): drop and
+                    // rebuild instead of failing every later command.
+                    if let Some(old) = output.player.take() {
+                        let _ = audio_thread().send(AudioCmd::DropPlayer(old.id));
+                    }
                     output.player = Some(Player::open()?);
                 }
                 let player = output.player.as_ref().unwrap();
@@ -123,9 +237,10 @@ impl AudioBackend for CpalAudio {
         Box::pin(async {
             let mut output = self.output.lock().unwrap();
             output.generation += 1;
-            // Destroy the stream, including callback-local samples, device
-            // buffers and the receiver awaited by any blocked producers.
+            // Destroy the stream on the audio thread, including
+            // callback-local samples and device buffers.
             output.player = None;
+            let _ = audio_thread().send(AudioCmd::DropAllPlayers);
             Ok(())
         })
     }
@@ -139,7 +254,7 @@ impl AudioBackend for CpalAudio {
             .is_some_and(|player| {
                 player.error.borrow().is_none()
                     && (player.progress.packets.load(Ordering::Acquire) != 0
-                        || player.stream.now().as_nanos()
+                        || player.opened.elapsed().as_nanos()
                             < u128::from(player.progress.drain_ns.load(Ordering::Acquire)))
             })
     }
@@ -201,6 +316,29 @@ fn report_capture_error(error: cpal::Error, failed: &mpsc::Sender<AudioError>) {
 
 impl Player {
     fn open() -> Result<Self, AudioError> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        audio_thread()
+            .send(AudioCmd::OpenPlayer {
+                id,
+                reply: reply_tx,
+            })
+            .map_err(|_| unavailable("audio thread gone"))?;
+        let parts = reply_rx
+            .recv()
+            .map_err(|_| unavailable("audio thread gone"))??;
+        Ok(Self {
+            id,
+            opened: Instant::now(),
+            tx: parts.tx,
+            error: parts.error,
+            progress: parts.progress,
+        })
+    }
+
+    /// Runs only on the dedicated audio thread.
+    fn open_stream() -> Result<(Stream, PlayerParts), AudioError> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or_else(|| unavailable(std::io::ErrorKind::NotFound))?;
@@ -216,12 +354,14 @@ impl Player {
             progress.clone()
         );
         stream.play().map_err(unavailable)?;
-        Ok(Self {
+        Ok((
             stream,
-            tx,
-            error,
-            progress,
-        })
+            PlayerParts {
+                tx,
+                error,
+                progress,
+            },
+        ))
     }
 }
 

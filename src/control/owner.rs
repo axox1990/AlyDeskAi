@@ -300,10 +300,15 @@ impl Owner {
                     TurnWork::Playback(result) => {
                         self.playback = None;
                         if let Err(error) = result {
-                            self.pause_with_error(error, "playback_error").await;
-                        } else {
-                            self.start_playback();
+                            // Audio is decoupled: a dead speaker/mic must
+                            // never pause the session or kill a text
+                            // command (Aly live test 2026-12-20).
+                            crate::diag::log(&format!("playback_error_decoupled error={error}"));
+                            self.report_error(format!(
+                                "🔇 الصوت وقف: {error}. الأوامر النصية شغالة عادي."
+                            ));
                         }
+                        self.start_playback();
                     }
                     TurnWork::Job(work, completion) => {
                         let work = *work;

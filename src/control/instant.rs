@@ -30,6 +30,44 @@ pub(super) async fn execute(
             work.apply(before.observation_id, Primitive::Key { chord })
                 .await?
         }
+        Update::SemanticAction { intent, target, .. } if intent == "write_cell" => {
+            // Deterministic spreadsheet write (Aly live test 2026-12-20:
+            // model typed لا اله الا الله near L instead of M5, and audio
+            // failure killed the text command). F5 Go To is direction-proof
+            // on RTL sheets; no model, no audio in the path.
+            let (cell, value) = target
+                .split_once('\t')
+                .ok_or_else(|| ControlError::InvalidRequest("write_cell target".into()))?;
+            let before = work.capture(work.capture_request.clone()).await?;
+            let id = before.observation_id;
+            let _ = work
+                .apply(
+                    id,
+                    Primitive::Key {
+                        chord: vec!["F5".into()],
+                    },
+                )
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            let _ = work.apply(id, Primitive::Text(cell.to_owned())).await?;
+            let _ = work
+                .apply(
+                    id,
+                    Primitive::Key {
+                        chord: vec!["Enter".into()],
+                    },
+                )
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let _ = work.apply(id, Primitive::Text(value.to_owned())).await?;
+            work.apply(
+                id,
+                Primitive::Key {
+                    chord: vec!["Enter".into()],
+                },
+            )
+            .await?
+        }
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
             let before = work.before().await?;
             let started_at = Instant::now();
@@ -52,7 +90,13 @@ pub(super) async fn execute(
 
 pub(super) fn parse(text: &str) -> Option<Update> {
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > 80 {
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(update) = parse_write_cell(text) {
+        return Some(update);
+    }
+    if text.chars().count() > 80 {
         return None;
     }
     let lower = text.to_ascii_lowercase();
@@ -114,6 +158,51 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
     };
     let chord = keys.iter().map(|key| (*key).to_owned()).collect();
     Some(Update::Ready(Action::Key { chord }))
+}
+
+/// «اكتب <قيمة> في الخلية M5» / "write <value> in cell M5" — exact shape
+/// only; anything looser goes to the model as before.
+fn parse_write_cell(text: &str) -> Option<Update> {
+    let (value, cell) = [" في الخلية ", " فى الخلية ", " في خلية ", " فى خلية "]
+        .iter()
+        .find_map(|sep| text.split_once(sep))
+        .and_then(|(head, cell)| {
+            head.trim()
+                .strip_prefix("اكتب ")
+                .map(|value| (value.trim(), cell.trim()))
+        })
+        .or_else(|| {
+            let lower = text.to_ascii_lowercase();
+            let pos = lower.find(" in cell ")?;
+            let value = text[..pos].trim().strip_prefix("write ").or_else(|| {
+                text[..pos]
+                    .trim()
+                    .get(6..)
+                    .filter(|_| lower.starts_with("write "))
+            })?;
+            Some((value.trim(), text[pos + 9..].trim()))
+        })?;
+    let cell = cell.trim().strip_prefix("رقم ").unwrap_or(cell.trim());
+    let cell = cell.trim_end_matches(['.', '!', '。']);
+    let (letters, digits) = cell.split_at(cell.find(|c: char| c.is_ascii_digit())?);
+    if value.is_empty()
+        || value.chars().count() > 60
+        || letters.is_empty()
+        || letters.len() > 3
+        || !letters.bytes().all(|b| b.is_ascii_alphabetic())
+        || digits.is_empty()
+        || digits.len() > 7
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || digits.starts_with('0')
+    {
+        return None;
+    }
+    let cell = format!("{}{}", letters.to_ascii_uppercase(), digits);
+    Some(Update::SemanticAction {
+        intent: "write_cell".into(),
+        target: format!("{cell}\t{value}"),
+        expected_effect: format!("Write {value} in cell {cell}"),
+    })
 }
 
 fn open_url(target: &str) -> Option<Update> {
@@ -247,6 +336,28 @@ mod tests {
                 })),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn write_cell_arabic_and_english_exact_shapes() {
+        for (text, target) in [
+            ("اكتب 999 في الخلية m5", "M5\t999"),
+            ("اكتب لا اله الا الله فى الخلية رقم m5", "M5\tلا اله الا الله"),
+            ("write 999 in cell H3", "H3\t999"),
+        ] {
+            let parsed = parse(text);
+            assert!(
+                matches!(&parsed, Some(Update::SemanticAction { intent, target: t, .. }) if intent == "write_cell" && t == target),
+                "{text}: {parsed:?}"
+            );
+        }
+        for text in [
+            "اكتب في الخلية M5",
+            "اكتب 999 في الخلية 5M",
+            "اكتب 999 في مكان ما",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
         }
     }
 
