@@ -38,12 +38,11 @@ pub(super) async fn execute(
             let (cell, value) = target
                 .split_once('\t')
                 .ok_or_else(|| ControlError::InvalidRequest("write_cell target".into()))?;
-            let before = work.capture(work.capture_request.clone()).await?;
-            if !is_spreadsheet(before.active_window.as_ref()) {
+            let Some(before) = ensure_spreadsheet(work).await? else {
                 return Ok(ResultMsg::Failed(
-                    "إكسل مش في المقدمة، ما كتبتش حاجة. افتح نافذة إكسل ودوس عليها وبعدين كرر الأمر.".into(),
+                    "ما لقيتش نافذة إكسل مفتوحة أفعّلها، ما كتبتش حاجة. افتح إكسل وكرر الأمر.".into(),
                 ));
-            }
+            };
             let id = before.observation_id;
             let _ = work
                 .apply(
@@ -77,12 +76,12 @@ pub(super) async fn execute(
             // Deterministic keyboard-only cash-register table (Aly
             // 2026-12-20: model clicked randomly, hit the taskbar, then
             // claimed Excel was not responding). No mouse at all.
-            let before = work.capture(work.capture_request.clone()).await?;
-            if !is_spreadsheet(before.active_window.as_ref()) {
+            let Some(before) = ensure_spreadsheet(work).await? else {
                 return Ok(ResultMsg::Failed(
-                    "إكسل مش في المقدمة، ما عملتش الجدول. افتح نافذة إكسل ودوس عليها وبعدين كرر الأمر.".into(),
+                    "ما لقيتش نافذة إكسل مفتوحة أفعّلها، ما عملتش الجدول. افتح إكسل وكرر الأمر."
+                        .into(),
                 ));
-            }
+            };
             let id = before.observation_id;
             let key = |chord: Vec<String>| Primitive::Key { chord };
             let _ = work
@@ -131,6 +130,24 @@ pub(super) async fn execute(
         }
     };
     Ok(work::executed(receipt, None))
+}
+
+/// Spreadsheet must be foreground before keyboard execution. If the
+/// bubble panel (or anything else) holds focus, activate the already
+/// open Excel window ourselves instead of rejecting the command.
+async fn ensure_spreadsheet(
+    work: &mut work::Work,
+) -> Result<Option<crate::desktop::Observation>, ControlError> {
+    let before = work.capture(work.capture_request.clone()).await?;
+    if is_spreadsheet(before.active_window.as_ref()) {
+        return Ok(Some(before));
+    }
+    if !work.desktop.activate_spreadsheet() {
+        return Ok(None);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let after = work.capture(work.capture_request.clone()).await?;
+    Ok(is_spreadsheet(after.active_window.as_ref()).then_some(after))
 }
 
 pub(super) fn parse(text: &str) -> Option<Update> {

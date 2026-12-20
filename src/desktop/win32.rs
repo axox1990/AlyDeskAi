@@ -11,6 +11,7 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
+        System::Threading::GetCurrentThreadId,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
@@ -136,6 +137,84 @@ fn probe_exclusion() -> bool {
     }
 }
 
+fn window_text(hwnd: HWND) -> (String, String) {
+    unsafe {
+        let mut title = vec![0; GetWindowTextLengthW(hwnd) as usize + 1];
+        let length = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        let mut class = [0; 256];
+        let class_len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        (
+            String::from_utf16_lossy(&title[..length.max(0) as usize]),
+            String::from_utf16_lossy(&class[..class_len.max(0) as usize]),
+        )
+    }
+}
+
+unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> i32 {
+    unsafe { &mut *(data as *mut Vec<HWND>) }.push(hwnd);
+    1
+}
+
+/// Find an already-open spreadsheet window (Excel class XLMAIN, or a
+/// title naming Excel/a workbook) and bring it to the foreground.
+/// Aly 2026-12-20: "استخدم نافذة اكسل المفتوحة" was rejected because
+/// the bubble panel held focus; the app must activate Excel itself.
+fn activate_spreadsheet_window() -> bool {
+    unsafe {
+        let mut windows: Vec<HWND> = Vec::new();
+        EnumWindows(Some(collect_window), (&raw mut windows) as LPARAM);
+        let own_pid = std::process::id();
+        let target = windows.into_iter().find(|&hwnd| {
+            if IsWindowVisible(hwnd) == 0 {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == own_pid {
+                return false;
+            }
+            let (title, class) = window_text(hwnd);
+            let title = title.to_ascii_lowercase();
+            class.eq_ignore_ascii_case("XLMAIN")
+                || title.contains("excel")
+                || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
+                    .iter()
+                    .any(|ext| title.contains(ext))
+        });
+        let Some(hwnd) = target else { return false };
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        // Foreground lock: attach to the current foreground thread's
+        // input queue so SetForegroundWindow is honored.
+        let foreground = GetForegroundWindow();
+        let fg_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, null_mut())
+        };
+        let own_thread = GetCurrentThreadId();
+        let attached = fg_thread != 0
+            && fg_thread != own_thread
+            && AttachThreadInput(own_thread, fg_thread, 1) != 0;
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+        if attached {
+            AttachThreadInput(own_thread, fg_thread, 0);
+        }
+        // Verify, with a short settle for the shell.
+        for _ in 0..10 {
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            SetForegroundWindow(hwnd);
+        }
+        GetForegroundWindow() == hwnd
+    }
+}
+
 impl Driver for Win32Desktop {
     fn core(&self) -> &DesktopCore {
         &self.core
@@ -191,6 +270,10 @@ impl Driver for Win32Desktop {
                 bounds: (GetWindowRect(hwnd, &mut bounds) != 0).then(|| rect(bounds)),
             }))
         }
+    }
+
+    fn activate_spreadsheet(&self) -> bool {
+        activate_spreadsheet_window()
     }
 
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {

@@ -835,6 +835,12 @@ impl Owner {
                 if text.trim().is_empty() {
                     return;
                 }
+                if crate::models::garbled_voice_transcript(&text) {
+                    self.report_error(
+                        "🎙 ما فهمتش الكلام ده، شكله اتسمع غلط. قوله تاني بالعربي وأنا أنفذ.",
+                    );
+                    return;
+                }
                 if self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {

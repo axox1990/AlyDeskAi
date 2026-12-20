@@ -297,6 +297,10 @@ impl DesktopBackend for ActionFeedback {
         self.desktop.release_all_inputs()
     }
 
+    fn activate_spreadsheet(&self) -> bool {
+        self.desktop.activate_spreadsheet()
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.desktop.capabilities()
     }

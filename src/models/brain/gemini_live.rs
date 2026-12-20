@@ -978,6 +978,23 @@ impl Session {
             .ok_or_else(|| {
                 ModelError::Protocol("Expected a nonempty functionCalls array".into())
             })?;
+        if crate::models::garbled_voice_transcript(&self.user_buf) {
+            // Mis-heard foreign/garbled speech must not act. Refuse the
+            // batch and tell the model to ask for a repeat in Arabic.
+            let responses: Vec<_> = calls
+                .iter()
+                .map(|call| {
+                    json!({"id":call["id"],"name":call["name"],"response":{"error":
+                        "Blocked: the voice transcription was garbled or in another language, so nothing was executed. Apologize briefly in Egyptian Arabic and ask the user to say it again. Do not write or click anything."}})
+                })
+                .collect();
+            send(
+                socket,
+                json!({"toolResponse":{"functionResponses":responses}}),
+            )
+            .await?;
+            return Ok(());
+        }
         let mut ids = HashSet::new();
         let mut batch = Vec::with_capacity(calls.len());
         for call in calls {
