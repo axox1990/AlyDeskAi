@@ -459,11 +459,11 @@ mod tests {
     }
 
     #[test]
-    fn welcome_explains_voice_stop_confirmations_and_disclosure() {
+    fn welcome_explains_voice_stop_no_confirmations_and_disclosure() {
         let with_voice = welcome_text(None, None);
         assert!(with_voice.contains("الصوت شغال"));
         assert!(with_voice.contains("إيقاف"));
-        assert!(with_voice.contains("تأكيدك"));
+        assert!(with_voice.contains("من غير أي رسائل تأكيد"));
         assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار (Gemini)"));
         assert!(with_voice.contains("الترمينال والبنوك ومدير كلمات السر"));
         assert!(with_voice.contains("alydeskai.log"), "{with_voice}");
