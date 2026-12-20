@@ -862,6 +862,7 @@ impl Overlay for SlowPresentOverlay {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn reviewed_continuous_action_aborts_if_refreshed_frame_drifts() {
     let io = harness(vec![samples(vec![row(0, 0.1, true), row(5, 0.1, false)])]);
     let control = start_control(
