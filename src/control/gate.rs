@@ -894,12 +894,15 @@ fn local_needs_review(update: &Update, context: Context<'_>) -> bool {
                     .recent_typed
                     .is_some_and(|recent| shell(&format!("{recent}{text}")))
         }
+        // No random clicking: a model-proposed point in the taskbar
+        // strip (Aly 2026-12-20: clicks wandered into the taskbar and
+        // opened another window) needs his one-tap confirmation.
         Update::Ready(Action::Click { target, .. }) => match target {
-            Target::Point(_) => false,
+            Target::Point(point) => point.y >= 0.955,
             Target::Query(label) => destructive(label),
         },
         Update::Ready(Action::Drag { from, to }) => [from, to].iter().any(|target| match target {
-            Target::Point(_) => false,
+            Target::Point(point) => point.y >= 0.955,
             Target::Query(label) => destructive(label),
         }),
         Update::SemanticAction {
@@ -1684,6 +1687,12 @@ mod tests {
             local_gate(&click(0.1, 0.1, MouseButton::Left, 1)),
             Gate::Allow
         );
+        // Taskbar strip clicks need one-tap confirmation (no random
+        // clicking into the taskbar).
+        assert!(matches!(
+            local_gate(&click(0.5, 0.98, MouseButton::Left, 1)),
+            Gate::Review { .. }
+        ));
         assert_eq!(
             local_gate(&Update::Ready(Action::Text("99".into()))),
             Gate::Allow

@@ -39,6 +39,11 @@ pub(super) async fn execute(
                 .split_once('\t')
                 .ok_or_else(|| ControlError::InvalidRequest("write_cell target".into()))?;
             let before = work.capture(work.capture_request.clone()).await?;
+            if !is_spreadsheet(before.active_window.as_ref()) {
+                return Ok(ResultMsg::Failed(
+                    "إكسل مش في المقدمة، ما كتبتش حاجة. افتح نافذة إكسل ودوس عليها وبعدين كرر الأمر.".into(),
+                ));
+            }
             let id = before.observation_id;
             let _ = work
                 .apply(
@@ -68,6 +73,46 @@ pub(super) async fn execute(
             )
             .await?
         }
+        Update::SemanticAction { intent, target, .. } if intent == "cash_table" => {
+            // Deterministic keyboard-only cash-register table (Aly
+            // 2026-12-20: model clicked randomly, hit the taskbar, then
+            // claimed Excel was not responding). No mouse at all.
+            let before = work.capture(work.capture_request.clone()).await?;
+            if !is_spreadsheet(before.active_window.as_ref()) {
+                return Ok(ResultMsg::Failed(
+                    "إكسل مش في المقدمة، ما عملتش الجدول. افتح نافذة إكسل ودوس عليها وبعدين كرر الأمر.".into(),
+                ));
+            }
+            let id = before.observation_id;
+            let key = |chord: Vec<String>| Primitive::Key { chord };
+            let _ = work
+                .apply(id, key(vec!["Ctrl".into(), "Home".into()]))
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if !target.is_empty() {
+                let _ = work.apply(id, Primitive::Text(target.clone())).await?;
+                let _ = work.apply(id, key(vec!["Enter".into()])).await?;
+                // Enter moved down one row in column A; headers go here.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            for (i, header) in ["التاريخ", "البيان", "الوارد", "الصادر", "الرصيد"]
+                .iter()
+                .enumerate()
+            {
+                let _ = work
+                    .apply(id, Primitive::Text((*header).to_owned()))
+                    .await?;
+                let chord = if i < 4 { "Tab" } else { "Enter" };
+                let _ = work.apply(id, key(vec![chord.into()])).await?;
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            }
+            work.capture(work.capture_request.clone()).await?;
+            Receipt {
+                observation_id: id,
+                started_at: Instant::now(),
+                completed_at: Instant::now(),
+            }
+        }
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
             let before = work.before().await?;
             let started_at = Instant::now();
@@ -94,6 +139,9 @@ pub(super) fn parse(text: &str) -> Option<Update> {
         return None;
     }
     if let Some(update) = parse_write_cell(text) {
+        return Some(update);
+    }
+    if let Some(update) = parse_cash_table(text) {
         return Some(update);
     }
     if text.chars().count() > 80 {
@@ -162,32 +210,21 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
 
 /// «اكتب <قيمة> في الخلية M5» / "write <value> in cell M5" — exact shape
 /// only; anything looser goes to the model as before.
-fn parse_write_cell(text: &str) -> Option<Update> {
-    let (value, cell) = [" في الخلية ", " فى الخلية ", " في خلية ", " فى خلية "]
-        .iter()
-        .find_map(|sep| text.split_once(sep))
-        .and_then(|(head, cell)| {
-            head.trim()
-                .strip_prefix("اكتب ")
-                .map(|value| (value.trim(), cell.trim()))
+fn normalize_digits(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{660}'..='\u{669}' => char::from_digit(c as u32 - 0x660, 10).unwrap(),
+            '\u{6f0}'..='\u{6f9}' => char::from_digit(c as u32 - 0x6f0, 10).unwrap(),
+            _ => c,
         })
-        .or_else(|| {
-            let lower = text.to_ascii_lowercase();
-            let pos = lower.find(" in cell ")?;
-            let value = text[..pos].trim().strip_prefix("write ").or_else(|| {
-                text[..pos]
-                    .trim()
-                    .get(6..)
-                    .filter(|_| lower.starts_with("write "))
-            })?;
-            Some((value.trim(), text[pos + 9..].trim()))
-        })?;
-    let cell = cell.trim().strip_prefix("رقم ").unwrap_or(cell.trim());
-    let cell = cell.trim_end_matches(['.', '!', '。']);
+        .collect()
+}
+
+fn valid_cell(cell: &str) -> Option<String> {
+    let cell = cell.trim().trim_end_matches(['.', '!', '。', '؟', '?']);
+    let cell = cell.strip_prefix("رقم ").unwrap_or(cell).trim();
     let (letters, digits) = cell.split_at(cell.find(|c: char| c.is_ascii_digit())?);
-    if value.is_empty()
-        || value.chars().count() > 60
-        || letters.is_empty()
+    if letters.is_empty()
         || letters.len() > 3
         || !letters.bytes().all(|b| b.is_ascii_alphabetic())
         || digits.is_empty()
@@ -197,12 +234,132 @@ fn parse_write_cell(text: &str) -> Option<Update> {
     {
         return None;
     }
-    let cell = format!("{}{}", letters.to_ascii_uppercase(), digits);
+    Some(format!("{}{}", letters.to_ascii_uppercase(), digits))
+}
+
+fn parse_write_cell(text: &str) -> Option<Update> {
+    let normalized = normalize_digits(text);
+    let text = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.as_str();
+    // Value-first: «اكتب/حط <قيمة> في/فى الخلية/خلية [رقم] I6»
+    let mut found = None;
+    for sep in [
+        " في الخلية ",
+        " فى الخلية ",
+        " في خلية ",
+        " فى خلية ",
+        " بالخلية ",
+        " بالخليه ",
+        " في الخليه ",
+        " فى الخليه ",
+    ] {
+        if let Some((head, cell)) = text.split_once(sep) {
+            let head = head.trim();
+            for verb in ["اكتب ", "اكتبلي ", "اكتب لي ", "حط ", "ضع ", "سجل "]
+            {
+                if let Some(value) = head.strip_prefix(verb) {
+                    found = Some((value.trim().to_owned(), cell.trim().to_owned()));
+                }
+            }
+        }
+    }
+    // Cell-first: «في الخلية I6 اكتب 999» / «الخلية I6 = 999»
+    if found.is_none() {
+        for prefix in ["في الخلية ", "فى الخلية ", "الخلية ", "خلية "] {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                let (cell, tail) = rest.split_once(' ')?;
+                let tail = tail.trim();
+                let value = tail
+                    .strip_prefix("اكتب ")
+                    .or_else(|| tail.strip_prefix("حط "))
+                    .or_else(|| tail.strip_prefix("= "))
+                    .or_else(|| tail.strip_prefix('='))
+                    .map(str::trim);
+                if let Some(value) = value {
+                    found = Some((value.to_owned(), cell.to_owned()));
+                }
+            }
+        }
+    }
+    // English, any case.
+    if found.is_none() {
+        let lower = text.to_ascii_lowercase();
+        if let Some(pos) = lower.find(" in cell ") {
+            let head = text[..pos].trim();
+            if lower.starts_with("write ") || lower.starts_with("put ") {
+                let value = head.split_once(' ')?.1.trim();
+                found = Some((value.to_owned(), text[pos + 9..].trim().to_owned()));
+            }
+        }
+    }
+    let (value, cell) = found?;
+    if value.is_empty() || value.chars().count() > 60 {
+        return None;
+    }
+    let cell = valid_cell(&cell)?;
     Some(Update::SemanticAction {
         intent: "write_cell".into(),
         target: format!("{cell}\t{value}"),
         expected_effect: format!("Write {value} in cell {cell}"),
     })
+}
+
+/// «اعملى جدول لتسجيل حركات الصندوق لشهر يناير 2027» and variants.
+fn parse_cash_table(text: &str) -> Option<Update> {
+    let normalized = normalize_digits(text);
+    let flat = normalized.replace('ى', "ي").replace('ة', "ه");
+    if !(flat.contains("جدول") && flat.contains("الصندوق")) {
+        return None;
+    }
+    const MONTHS: &[&str] = &[
+        "يناير",
+        "فبراير",
+        "مارس",
+        "ابريل",
+        "أبريل",
+        "مايو",
+        "يونيو",
+        "يوليو",
+        "اغسطس",
+        "أغسطس",
+        "سبتمبر",
+        "اكتوبر",
+        "أكتوبر",
+        "نوفمبر",
+        "ديسمبر",
+    ];
+    let title = MONTHS
+        .iter()
+        .find(|m| normalized.contains(**m))
+        .map(|month| {
+            let year = normalized
+                .split_whitespace()
+                .find(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()))
+                .unwrap_or("");
+            format!("حركات الصندوق - {month} {year}").trim().to_owned()
+        })
+        .unwrap_or_default();
+    Some(Update::SemanticAction {
+        intent: "cash_table".into(),
+        target: title,
+        expected_effect: "Create cash-register table anchored at A1".into(),
+    })
+}
+
+fn is_spreadsheet(window: Option<&WindowInfo>) -> bool {
+    let Some(window) = window else { return false };
+    let app = window
+        .app
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let title = window.title.to_ascii_lowercase();
+    ["excel", "calc", "sheets", "numbers"]
+        .iter()
+        .any(|name| app.contains(name) || title.contains(name))
+        || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
+            .iter()
+            .any(|ext| title.contains(ext))
 }
 
 fn open_url(target: &str) -> Option<Update> {
@@ -345,6 +502,12 @@ mod tests {
             ("اكتب 999 في الخلية m5", "M5\t999"),
             ("اكتب لا اله الا الله فى الخلية رقم m5", "M5\tلا اله الا الله"),
             ("write 999 in cell H3", "H3\t999"),
+            ("اكتب 999 فى الخلية i6", "I6\t999"),
+            ("اكتب ٩٩٩ في الخلية I٦", "I6\t999"),
+            ("حط 999 بالخلية i6", "I6\t999"),
+            ("في الخلية i6 اكتب 999", "I6\t999"),
+            ("الخلية i6 = 999", "I6\t999"),
+            ("اكتبلي 999  فى   الخلية   i6.", "I6\t999"),
         ] {
             let parsed = parse(text);
             assert!(
@@ -359,6 +522,20 @@ mod tests {
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn cash_table_arabic_variants() {
+        for text in [
+            "اعملى جدول لتسجيل حركات الصندوق لشهر يناير 2027",
+            "اعمل جدول حركات الصندوق",
+        ] {
+            assert!(
+                matches!(parse(text), Some(Update::SemanticAction { ref intent, .. }) if intent == "cash_table"),
+                "{text}"
+            );
+        }
+        assert_eq!(parse("اعمل جدول مبيعات"), None);
     }
 
     #[test]
