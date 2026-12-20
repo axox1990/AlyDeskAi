@@ -2044,7 +2044,7 @@ async fn locate_is_read_only_and_scene_deltas_append_until_a_clear() {
 async fn grounded_direct_actions_keep_normalized_coordinates_and_button_details() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
-    let p = NormPoint { x: 0., y: 1. };
+    let p = NormPoint { x: 0., y: 0.9 };
     let q = NormPoint { x: 0.85, y: 0.25 };
     for action in [
         Action::Move {
