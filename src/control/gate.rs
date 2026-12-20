@@ -1,14 +1,13 @@
 //! Destructive proposals are held before any motor or native action runs.
 //!
-//! Security posture (owner-approved 2026-12-19, superseding the stricter
+//! Security posture (owner-approved 2026-12-20, superseding the stricter
 //! SECURITY-AUDIT.md C1-C3/H1/H4 defaults for LOCAL commands):
 //!
 //! - **Local owner commands** (typed/spoken into the bubble on this
-//!   device) execute directly — point clicks, Enter, typing, launching
-//!   apps and opening URLs need no confirmation. The only local
-//!   exception is irreversible actions (delete/send/pay, shell/admin,
-//!   banks/password managers, typing into a terminal), which still get
-//!   a one-tap confirmation. Nothing is hard-blocked locally.
+//!   device) execute directly with NO confirmation prompts at all —
+//!   including delete/send/pay, shell/admin, banks/password managers,
+//!   typing into a terminal, and taskbar clicks. Aly explicitly
+//!   cancelled local confirmation messages on 2026-12-20.
 //! - **Remote commands** (relay/phone) keep the strict posture:
 //!   confirm-all in the owner, plus hard blocks here for shell/admin
 //!   launches, bank/password-manager targets and terminal input.
@@ -757,12 +756,22 @@ pub(super) fn classify_in(
     context: Context<'_>,
 ) -> Gate {
     let local = context.origin == Origin::LocalOwner;
+    if local {
+        // Aly 2026-12-20: no confirmation messages for his own local
+        // commands. Only malformed input is refused.
+        if let Update::Ready(Action::Key { chord }) = update
+            && (chord.is_empty() || chord.iter().any(|k| k.trim().is_empty()))
+        {
+            return Gate::Block("Empty key chord".into());
+        }
+        return Gate::Allow;
+    }
     let review_gate = Gate::Review {
         review_id,
         deadline: Instant::now() + timeout,
     };
     // Irreversible categories: hard-blocked for remote proposals; for
-    // Aly's own local commands they get the one-tap confirmation he
+    // Aly's own local commands they execute directly (owner cancelled local confirmations 2026-12-20); remote proposals get review/block as below — he
     // approved instead of a block.
     if let Update::SemanticAction { intent, target, .. } = update {
         match normalized_intent(intent).as_str() {
@@ -818,7 +827,7 @@ pub(super) fn classify_in(
         }
     }
     // Foreground terminal / bank / password-manager window: remote input
-    // is blocked outright; local input gets one-tap confirmation.
+    // is blocked outright; local input executes directly (unreachable: local returns Allow above).
     // Escape hatches that leave the window (focus/launch/open a
     // non-sensitive target) stay ungated either way.
     let terminal_foreground = context.active_window.is_some_and(looks_like_terminal);
@@ -896,7 +905,7 @@ fn local_needs_review(update: &Update, context: Context<'_>) -> bool {
         }
         // No random clicking: a model-proposed point in the taskbar
         // strip (Aly 2026-12-20: clicks wandered into the taskbar and
-        // opened another window) needs his one-tap confirmation.
+        // opened another window) (local path unreachable; remote review set).
         Update::Ready(Action::Click { target, .. }) => match target {
             Target::Point(point) => point.y >= 0.955,
             Target::Query(label) => destructive(label),
@@ -1687,12 +1696,12 @@ mod tests {
             local_gate(&click(0.1, 0.1, MouseButton::Left, 1)),
             Gate::Allow
         );
-        // Taskbar strip clicks need one-tap confirmation (no random
-        // clicking into the taskbar).
-        assert!(matches!(
+        // Taskbar clicks also run without confirmation (Aly 2026-12-20
+        // cancelled all local confirmation messages).
+        assert_eq!(
             local_gate(&click(0.5, 0.98, MouseButton::Left, 1)),
-            Gate::Review { .. }
-        ));
+            Gate::Allow
+        );
         assert_eq!(
             local_gate(&Update::Ready(Action::Text("99".into()))),
             Gate::Allow
@@ -1711,7 +1720,7 @@ mod tests {
     }
 
     #[test]
-    fn local_irreversible_actions_get_one_tap_confirmation() {
+    fn local_irreversible_actions_execute_without_confirmation() {
         for update in [
             semantic("launch_app", "powershell"),
             semantic("launch_app", "1Password"),
@@ -1722,9 +1731,10 @@ mod tests {
             key(&["Delete"]),
             key(&["Alt", "F4"]),
         ] {
-            assert!(
-                matches!(local_gate(&update), Gate::Review { .. }),
-                "{update:?} must be confirmed, not blocked or allowed"
+            assert_eq!(
+                local_gate(&update),
+                Gate::Allow,
+                "{update:?} must execute locally without confirmation"
             );
             // The same proposals from remote stay blocked or reviewed
             // under the strict set, never silently allowed.

@@ -61,7 +61,7 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
     }
     // Defense in depth: remote shell/admin launches are hard-blocked at
     // the gate and refused again here. The only way through is Aly's own
-    // one-tap confirmation of this exact local action (owner_approved),
+    // local owner command (owner_approved; no confirmation prompt since 2026-12-20),
     // which remote proposals can never obtain.
     if intent == "launch_app" && gate::blocked_launch_target(target) && !owner_approved {
         return Err(ControlError::InvalidRequest(
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn owner_approved_shell_launch_passes_launcher() {
-        // Aly's one-tap confirmation is the only way through; without
+        // A local owner command is the only way through; without
         // it the same target is refused (covered below).
         assert!(launcher("launch_app", "powershell", true).is_ok());
         assert!(launcher("launch_app", "powershell", false).is_err());

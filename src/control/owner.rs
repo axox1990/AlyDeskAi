@@ -866,8 +866,8 @@ impl Owner {
                 .filter(|at| at.elapsed() <= TYPED_CONTEXT_WINDOW)
                 .filter(|_| !self.typed_buffer.is_empty())
                 .map(|_| self.typed_buffer.as_str()),
-            // Local owner commands execute directly (irreversible ones
-            // confirmed once); relay-origin stays strict + confirm-all.
+            // Local owner commands execute directly with no confirmation
+            // (Aly 2026-12-20); relay-origin stays strict + confirm-all.
             origin: if remote {
                 gate::Origin::Remote
             } else {
@@ -1038,7 +1038,7 @@ impl Owner {
             return;
         }
         self.note_typed(&update);
-        self.execute(update, reply, false);
+        self.execute(update, reply, !remote);
     }
 
     fn execute(&mut self, update: Update, reply: Destination, owner_approved: bool) {

@@ -528,7 +528,12 @@ fn delete() -> Update {
 }
 
 async fn review(control: &ControlHandle, update: Update) -> u64 {
-    let result = submit(control, update).await.unwrap();
+    // Local commands no longer confirm (Aly 2026-12-20); review
+    // machinery is exercised via remote confirm-all submissions.
+    let result = control
+        .submit_remote(envelope(&control.status().await.unwrap()), update)
+        .await
+        .unwrap();
     assert!(matches!(result, ResultMsg::Nack { .. }));
     let status = control.status().await.unwrap();
     assert_eq!(status.state, SessionState::Reviewing);
