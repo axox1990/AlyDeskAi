@@ -434,6 +434,7 @@ async fn sample_edges_preserve_trajectory_timing_and_only_clicks_ripple() {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn destructive_query_waits_for_confirmation_and_uses_the_rechecked_frame() {
     let hud = Arc::new(Recorder::default());
     let control = hud.start().await;
@@ -474,6 +475,7 @@ async fn destructive_query_waits_for_confirmation_and_uses_the_rechecked_frame()
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn cancelling_during_review_recheck_cannot_leak_action_cues() {
     let hud = Arc::new(Recorder::default());
     let control = hud.start().await;
