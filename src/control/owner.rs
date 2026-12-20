@@ -397,7 +397,8 @@ impl Owner {
                 let _ = reply.send(result);
             }
             Control::Interrupt(envelope, update, reply) => {
-                self.submit(envelope, update, reply.into(), false, false).await;
+                self.submit(envelope, update, reply.into(), false, false)
+                    .await;
             }
             Control::Command(text, reply) => self.command(text, Some(reply)).await,
             Control::SetMic(on, reply) => {
