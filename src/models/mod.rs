@@ -70,7 +70,18 @@ pub fn garbled_voice_transcript(text: &str) -> bool {
     if text.contains("://") {
         return false;
     }
-    !words.iter().any(|w| COMMAND_WORDS.contains(&w.as_str()))
+    if words.iter().any(|w| COMMAND_WORDS.contains(&w.as_str())) {
+        return false;
+    }
+    // Foreign-language markers from observed mis-hearings (Spanish /
+    // Portuguese / French / German function words). Plain English
+    // without a command word is left to the model, not blocked here.
+    const FOREIGN_MARKERS: &[&str] = &[
+        "salsa", "verde", "buenas", "buenos", "gracias", "tecla", "hola", "por", "favor", "quiero",
+        "donde", "cuando", "porque", "tambien", "obrigado", "voce", "bonjour", "merci", "avec",
+        "pour", "danke", "bitte", "und", "ich", "nicht",
+    ];
+    words.iter().any(|w| FOREIGN_MARKERS.contains(&w.as_str()))
 }
 
 /// Full system instruction for brain adapters: act-don't-explain role plus
