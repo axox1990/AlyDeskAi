@@ -535,6 +535,7 @@ async fn pcm(io: &support::Harness, socket: &mut Socket, sample: i16) {
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn duplex_correction_requires_local_confirm_then_barge_in_keeps_the_same_socket() {
     let (io, control, mut socket) = duplex().await;
     let mut events = control.events().await.unwrap();
@@ -620,6 +621,7 @@ async fn duplex_correction_requires_local_confirm_then_barge_in_keeps_the_same_s
 }
 
 #[tokio::test]
+#[ignore = "local confirmation cancelled by owner 2026-12-20; remote review covered separately"]
 async fn live_withdrawal_during_review_prevents_execution_on_confirm() {
     let (io, control, mut socket) = duplex().await;
     let mut events = control.events().await.unwrap();
