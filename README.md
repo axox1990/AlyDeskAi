@@ -1,5 +1,12 @@
 # AlyDeskAi
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/alydeskai-logo-dark.png">
+    <img alt="AlyDeskAi — Your desktop, under your voice" src="assets/alydeskai-logo-light.png" width="420">
+  </picture>
+</p>
+
 > Formerly **MusaDesk** (renamed to AlyDeskAi on 2026-12-19, including the GitHub repo; old repo URLs redirect automatically). Old config dirs (`~/.config/musadesk`, `~/.config/deskdive`) and `MUSADESK_*` env vars are still read.
 
 > **Based on [DeskDive](https://github.com/lymvista/DeskDive) by lymvista — thank you to the original author for the excellent foundation.** AlyDeskAi is a fork that started from DeskDive, with the goal of taking it to a much higher level on **Windows 11**: fast, human-like mouse and keyboard control with a strong, quick AI reaction loop, Arabic-aware safety gating, and phone control through Gemini / Claude custom connectors. Original MIT OR Apache-2.0 licensing and copyright notices are preserved.

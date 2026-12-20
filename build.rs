@@ -1,4 +1,15 @@
 fn main() {
+    // Official AlyDeskAi branding: embed the app icon into the Windows
+    // executable so Explorer, the taskbar, and shortcuts show it.
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=assets/alydeskai.ico");
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/alydeskai.ico");
+        if let Err(err) = res.compile() {
+            println!("cargo:warning=failed to embed AlyDeskAi icon: {err}");
+        }
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let file = "src/desktop/macos/screenshot.m";
         println!("cargo:rerun-if-changed={file}");

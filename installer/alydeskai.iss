@@ -33,6 +33,8 @@ OutputBaseFilename=alydeskai-setup-x86_64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\alydeskai.ico
+UninstallDisplayIcon={app}\alydeskai.ico
 UninstallDisplayName=AlyDeskAi
 CloseApplications=yes
 
@@ -45,11 +47,12 @@ Name: "autostart"; Description: "Start AlyDeskAi when Windows starts"; GroupDesc
 
 [Files]
 Source: "{#SourceDir}\alydeskai.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\alydeskai.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\AlyDeskAi"; Filename: "{app}\alydeskai.exe"
+Name: "{group}\AlyDeskAi"; Filename: "{app}\alydeskai.exe"; IconFilename: "{app}\alydeskai.ico"
 Name: "{group}\Uninstall AlyDeskAi"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\AlyDeskAi"; Filename: "{app}\alydeskai.exe"; Tasks: desktopicon
+Name: "{autodesktop}\AlyDeskAi"; Filename: "{app}\alydeskai.exe"; IconFilename: "{app}\alydeskai.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AlyDeskAi"; ValueData: """{app}\alydeskai.exe"""; Flags: uninsdeletevalue; Tasks: autostart

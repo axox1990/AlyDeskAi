@@ -30,13 +30,15 @@ use windows_sys::{
             POINT, RECT, WPARAM,
         },
         Graphics::Gdi::{
-            BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateEllipticRgn, CreateFontW,
-            CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY,
+            CLIP_DEFAULT_PRECIS, CreateEllipticRgn, CreateFontW, CreatePen, CreateRoundRectRgn,
+            CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
             DT_NOPREFIX, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect,
             DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FillRect, GetMonitorInfoW, GetStockObject,
-            HBRUSH, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromPoint, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RoundRect, SelectObject,
-            SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+            HALFTONE, HBRUSH, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromPoint, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+            RGBQUAD, RoundRect, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetStretchBltMode,
+            SetTextColor, SetWindowRgn, StretchDIBits, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -1336,28 +1338,108 @@ fn paint(state: &GuiState) {
             }
         }
     } else {
-        // Bubble: status-coloured circle with the name in white.
-        let brush = unsafe { CreateSolidBrush(rgb(r, g, b)) };
-        if !brush.is_null() {
-            unsafe {
-                let old_brush = SelectObject(hdc, brush);
-                let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-                Ellipse(
-                    hdc,
-                    client.left + 1,
-                    client.top + 1,
-                    client.right - 1,
-                    client.bottom - 1,
-                );
-                SelectObject(hdc, old_pen);
-                SelectObject(hdc, old_brush);
-                DeleteObject(brush);
+        // Bubble: official AlyDeskAi icon clipped to the circle, with a
+        // status-coloured ring so state stays visible at a glance.
+        if !draw_bubble_icon(hdc, &client) {
+            let brush = unsafe { CreateSolidBrush(rgb(r, g, b)) };
+            if !brush.is_null() {
+                unsafe {
+                    let old_brush = SelectObject(hdc, brush);
+                    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+                    Ellipse(
+                        hdc,
+                        client.left + 1,
+                        client.top + 1,
+                        client.right - 1,
+                        client.bottom - 1,
+                    );
+                    SelectObject(hdc, old_pen);
+                    SelectObject(hdc, old_brush);
+                    DeleteObject(brush);
+                }
+            }
+            draw_centered_text(hdc, &client, "AI", state.font_bubble, (255, 255, 255));
+        } else {
+            let pen = unsafe { CreatePen(PS_SOLID, state.px(3).max(2), rgb(r, g, b)) };
+            if !pen.is_null() {
+                unsafe {
+                    let old_pen = SelectObject(hdc, pen);
+                    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                    Ellipse(
+                        hdc,
+                        client.left + 2,
+                        client.top + 2,
+                        client.right - 2,
+                        client.bottom - 2,
+                    );
+                    SelectObject(hdc, old_brush);
+                    SelectObject(hdc, old_pen);
+                    DeleteObject(pen);
+                }
             }
         }
-        draw_centered_text(hdc, &client, "AI", state.font_bubble, (255, 255, 255));
     }
     unsafe {
         EndPaint(state.hwnd, &ps);
+    }
+}
+
+/// Decoded bubble icon, BGRA bottom-up for StretchDIBits, built once.
+fn bubble_icon_bgra() -> Option<&'static (u32, u32, Vec<u8>)> {
+    static ICON: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let png = include_bytes!("../../assets/alydeskai-icon.png");
+        let img = image::load_from_memory(png).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let p = img.get_pixel(x, y).0;
+                bgra.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        Some((w, h, bgra))
+    })
+    .as_ref()
+}
+
+fn draw_bubble_icon(hdc: HDC, client: &RECT) -> bool {
+    let Some((w, h, bgra)) = bubble_icon_bgra() else {
+        return false;
+    };
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: *w as i32,
+            biHeight: *h as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [RGBQUAD::default()],
+    };
+    unsafe {
+        SetStretchBltMode(hdc, HALFTONE);
+        StretchDIBits(
+            hdc,
+            client.left,
+            client.top,
+            client.right - client.left,
+            client.bottom - client.top,
+            0,
+            0,
+            *w as i32,
+            *h as i32,
+            bgra.as_ptr().cast(),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        ) != 0
     }
 }
 
