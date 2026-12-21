@@ -54,6 +54,20 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
             "Expected an HTTP or HTTPS URL".into(),
         ));
     }
+    if intent == "open_url_in_app" {
+        let Some((app, url)) = target.split_once('\t') else {
+            return Err(ControlError::InvalidRequest("Expected app and URL".into()));
+        };
+        if app.contains(['/', '\\'])
+            || app.trim().is_empty()
+            || !Url::parse(url)
+                .is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.has_host())
+        {
+            return Err(ControlError::InvalidRequest(
+                "Expected app and HTTP URL".into(),
+            ));
+        }
+    }
     if intent == "launch_app" && target.contains(['/', '\\']) {
         return Err(ControlError::InvalidRequest(
             "Expected an application name".into(),
@@ -74,6 +88,22 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
     {
         command = match intent {
             "open_url" => Command::new("xdg-open"),
+            "open_url_in_app" => {
+                let (app, url) = target.split_once('\t').unwrap();
+                let mut c = Command::new(app.to_ascii_lowercase());
+                c.arg(url);
+                for (name, _) in std::env::vars_os() {
+                    let u = name.to_string_lossy().to_ascii_uppercase();
+                    if u.contains("API_KEY")
+                        || u.contains("SECRET")
+                        || u.contains("TOKEN")
+                        || u.contains("PASSWORD")
+                    {
+                        c.env_remove(&name);
+                    }
+                }
+                return Ok(c);
+            }
             "launch_app" => Command::new("gtk-launch"),
             "focus_window" => {
                 let mut focus = Command::new("wmctrl");
@@ -87,6 +117,21 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
     #[cfg(target_os = "macos")]
     {
         command = Command::new("open");
+        if intent == "open_url_in_app" {
+            let (app, url) = target.split_once('\t').unwrap();
+            command.arg("-a").arg(app).arg(url);
+            for (name, _) in std::env::vars_os() {
+                let u = name.to_string_lossy().to_ascii_uppercase();
+                if u.contains("API_KEY")
+                    || u.contains("SECRET")
+                    || u.contains("TOKEN")
+                    || u.contains("PASSWORD")
+                {
+                    command.env_remove(&name);
+                }
+            }
+            return Ok(command);
+        }
         if intent != "open_url" {
             command.arg("-a");
         }
@@ -102,22 +147,28 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
                 "-Command",
                 "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
             ]);
-        } else if intent == "launch_app" {
+        } else if intent == "launch_app" || intent == "open_url_in_app" {
+            let (app, url_arg) = if intent == "open_url_in_app" {
+                let (a, u) = target.split_once('\t').unwrap();
+                (a, u)
+            } else {
+                (target, "")
+            };
             command = Command::new("powershell.exe");
-            command.env("DESKDIVE_APP", target).args([
+            command.env("DESKDIVE_APP", app).env("DESKDIVE_ARG", url_arg).args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 "$t = $env:DESKDIVE_APP.Trim(); \
                  $exts = @($env:PATHEXT -split ';' | Where-Object { $_ }); \
                  $cmd = Get-Command -Name $t -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -and (Test-Path -LiteralPath $_.Source -PathType Leaf) -and ($exts -contains [System.IO.Path]::GetExtension($_.Source)) } | Select-Object -First 1; \
-                 if ($cmd) { try { Start-Process -FilePath $cmd.Source -ErrorAction Stop; exit 0 } catch { exit 1 } }; \
+                 if ($cmd) { try { if ($env:DESKDIVE_ARG) { Start-Process -FilePath $cmd.Source -ArgumentList $env:DESKDIVE_ARG -ErrorAction Stop } else { Start-Process -FilePath $cmd.Source -ErrorAction Stop }; exit 0 } catch { exit 1 } }; \
                  $exe = if ($t -match '\\.exe$') { $t } else { $t + '.exe' }; \
                  foreach ($root in @('HKCU:', 'HKLM:')) { \
                      $p = (Get-ItemProperty -LiteralPath ($root + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $exe) -ErrorAction SilentlyContinue).'(default)'; \
                      if ($p) { \
                          $p = [Environment]::ExpandEnvironmentVariables($p.Trim('\"')); \
-                         if (Test-Path -LiteralPath $p -PathType Leaf) { try { Start-Process -FilePath $p -ErrorAction Stop; exit 0 } catch { exit 1 } } \
+                         if (Test-Path -LiteralPath $p -PathType Leaf) { try { if ($env:DESKDIVE_ARG) { Start-Process -FilePath $p -ArgumentList $env:DESKDIVE_ARG -ErrorAction Stop } else { Start-Process -FilePath $p -ErrorAction Stop }; exit 0 } catch { exit 1 } } \
                      } \
                  }; \
                  $apps = @(Get-StartApps); \

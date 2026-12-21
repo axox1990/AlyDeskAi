@@ -140,6 +140,12 @@ pub(super) struct Owner {
     audio_queue: VecDeque<Vec<i16>>,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
+    /// Aly muted the mic: nothing may silently turn it back on
+    /// (2026-12-21 review: mute -> typed command -> mic live again).
+    mic_muted: bool,
+    /// Last browser Aly named, so "افتح يوتيوب في التاب الخالي" goes
+    /// to that browser, never the OS default (Edge).
+    last_browser: Option<String>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
 }
 
@@ -189,6 +195,8 @@ impl Owner {
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,
+            mic_muted: false,
+            last_browser: None,
             playback: None,
         }
     }
@@ -483,6 +491,7 @@ impl Owner {
             return Err(ControlError::Blocked(Reviewing));
         }
         if matches!(self.status.state, Terminated | Paused | Editing) {
+            self.mic_muted = false;
             self.last_escape = None;
             self.status.state = Ready;
             self.listen();
@@ -499,6 +508,7 @@ impl Owner {
     /// Mic toggle: stop/start capture only. The dialogue and its memory
     /// survive; pause/stop remain the deliberate hard stops.
     async fn set_mic(&mut self, on: bool) -> Result<(), ControlError> {
+        self.mic_muted = !on;
         if on {
             if matches!(self.status.state, Paused | Editing) {
                 return self.resume().await;
@@ -1140,7 +1150,8 @@ impl Owner {
 /// how Aly continues. Error pauses use the error note instead.
 fn pause_note_ar(state: SessionState, reason: &str) -> String {
     let why = match reason {
-        "control_pause" | "hud_stop_clicked" => "دست زر الإيقاف",
+        "control_pause" => "اتداس إيقاف من اللوحة",
+        "hud_stop_clicked" => "دست زر الإيقاف",
         "control_stop" => "اتطلب إيقاف الجلسة",
         "double_escape" => "دست Escape مرتين",
         "escape_during_review" => "دست Escape وانت بتراجع خطوة محتاجة تأكيد، فاتلغت الخطوة",
@@ -1159,8 +1170,6 @@ fn pause_note_ar(state: SessionState, reason: &str) -> String {
     if state == Terminated {
         format!("⛔ الجلسة انتهت: {why}. اقفل اللوحة وشغّل AlyDeskAi من جديد عشان تبدأ جلسة جديدة.")
     } else {
-        format!(
-            "⏸ وقفت: {why}. دوس ▶ استئناف أو اكتب أمر جديد عشان أكمل —              استخدامك العادي للجهاز (كيبورد وماوس وإكسل) مش هيوقفني تاني."
-        )
+        format!("⏸ وقفت: {why}. دوس ▶ استئناف عشان أكمل.")
     }
 }

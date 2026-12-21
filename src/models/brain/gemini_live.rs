@@ -45,6 +45,11 @@ impl Update {
 #[derive(Default)]
 struct Memory {
     handle: Option<String>,
+    /// Full setup was rejected once: go straight to compat on every
+    /// later socket instead of paying a failed setup + warning each
+    /// reconnect (Aly 2026-12-21: repeated advanced-settings warning
+    /// and slow voice).
+    compat_needed: bool,
     /// (is_model, text) in order, bounded.
     history: VecDeque<(bool, String)>,
 }
@@ -427,8 +432,12 @@ impl Live {
         // (close/error/timeout — e.g. a strict schema compiler rejecting
         // the new fields), retry once with the minimal known-good shape
         // and tell Aly in the panel instead of failing silently.
-        let (mut socket, compat) = match self.connect_setup(brain, handle.as_deref(), false).await {
-            Ok(socket) => (socket, false),
+        let start_compat = self.memory.lock().unwrap().compat_needed;
+        let (mut socket, compat) = match self
+            .connect_setup(brain, handle.as_deref(), start_compat)
+            .await
+        {
+            Ok(socket) => (socket, start_compat),
             Err(first) if !setup_retry_worthwhile(&first) => {
                 crate::diag::log(&format!(
                     "live_setup_failed compat=false retry_worthwhile=false error={first}"
@@ -443,16 +452,15 @@ impl Live {
                         // The stored handle may be the stale part; drop it
                         // so the next socket tries the full setup clean,
                         // with the local transcript replayed below.
-                        self.memory.lock().unwrap().handle = None;
-                        if let Destination::Brain(events) = destination {
-                            events
-                                .emit(BrainEvent::TextDelta(
-                                    "⚠ إعدادات الاتصال المتقدمة اترفضت من النموذج، \
-                                     كمّلت بوضع التوافق وكملت نفس الطلب.\n"
-                                        .into(),
-                                ))
-                                .await?;
+                        {
+                            let mut memory = self.memory.lock().unwrap();
+                            memory.handle = None;
+                            memory.compat_needed = true;
                         }
+                        // No panel warning: compat is an internal
+                        // transport detail, and repeating it every
+                        // reconnect read as a failure to Aly. The log
+                        // above keeps the evidence.
                         (socket, true)
                     }
                     Err(second) => {
@@ -1178,7 +1186,10 @@ impl Session {
                 }
             }
         }
-        if self.echo.allows_activity() {
+        {
+            // Server "interrupted" is never gated on the local echo
+            // estimate: gating it swallowed Aly's barge-in and the
+            // model kept talking over him (2026-12-21).
             let interrupted = content["interrupted"] == true;
             if interrupted {
                 self.echo.interrupted();

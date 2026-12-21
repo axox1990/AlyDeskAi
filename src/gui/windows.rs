@@ -1129,7 +1129,22 @@ fn apply_mode(state: &mut GuiState, focus_input: bool) {
 fn refresh_controls(state: &GuiState) {
     let mut title = title_line(state.state, state.voice_available());
     if state.state == SessionState::Listening && !state.hearing.trim().is_empty() {
-        title = format!("🎙 سامعك: {}", state.hearing.trim());
+        // Title box is narrow; keep the latest words, not the first
+        // ones clipped silently (2026-12-21 review).
+        let hearing = state.hearing.trim();
+        let tail: String = hearing
+            .chars()
+            .rev()
+            .take(38)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        title = if tail.chars().count() < hearing.chars().count() {
+            format!("🎙 سامعك: …{tail}")
+        } else {
+            format!("🎙 سامعك: {hearing}")
+        };
     }
     set_text(state.title, &title);
     set_text(

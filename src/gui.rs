@@ -114,33 +114,30 @@ pub(crate) fn status_rgb(state: SessionState) -> (u8, u8, u8) {
 /// is where Aly reads it).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn welcome_text(voice_note: Option<&str>, provider_note: Option<&str>) -> String {
-    let mut text = String::from(
-        "أهلاً بيك 👋 أنا AlyDeskAi.\n\
-         مرّر الماوس فوق الفقاعة أو دوس عليها عشان تفتح اللوحة، واسحبها عشان تحركها من مكانها.\n\
-         اكتب أمرك تحت ودوس إرسال (أو Enter) وأنا هنفذه على الجهاز.\n",
-    );
+    // Short by design (Aly 2026-12-21: the old 10-line manual filled
+    // the panel and clipped at both edges). Disclosure stays: this
+    // panel is where Aly reads it. Latin runs are bidi-isolated so
+    // spaces/punctuation do not jump sides in the RTL EDIT control.
+    let mut text = String::from("أهلاً بيك 👋 أنا AlyDeskAi. اكتب أو اتكلم وأنا أنفذ.\n");
     if let Some(provider) = provider_note {
-        text.push_str(&format!("النموذج الشغال: {provider}\n"));
+        text.push_str(&format!("النموذج: {}\n", isolate_ltr(provider)));
     }
     match voice_note {
-        None => text.push_str(
-            "الصوت شغال: اتكلم على طول وهتشوف مستوى صوتك على زرار 🎙، أو دوسه عشان توقف السمع وتشغله تاني. الصوت محتاج Gemini دايمًا.\n",
-        ),
-        Some(note) => {
-            text.push_str(&format!("🎙 الصوت مش متاح دلوقتي: {note}\n"));
-        }
+        None => text.push_str("🎙 الصوت شغال، دوس 🎙 عشان توقفه. ⏹ إيقاف بيوقفني فورًا.\n"),
+        Some(note) => text.push_str(&format!("🎙 الصوت مش متاح: {note}\n")),
     }
     text.push_str(&format!(
-        "لو حصلت مشكلة أو مردتش، ملف التشخيص هنا: {} — ابعتهولي وأنا أعرف السبب منه.\n",
-        crate::diag::log_path_display()
+        "تنبيه: أوامرك ولقطات الشاشة بتتبعت للنموذج المختار. ملف التشخيص: {}\n",
+        isolate_ltr(&crate::diag::log_path_display())
     ));
-    text.push_str(
-        "⏹ إيقاف بيوقفني فورًا ويسيبك إنت المتحكم، و▶ استئناف بيرجعني أكمل. استخدامك العادي (كيبورد وماوس وإكسل) عمره ما هيوقفني وأنا شغال؛ الإيقاف المقصود بس هو زر إيقاف أو Escape مرتين.\n\
-         أوامرك من هنا بتتنفذ على طول من غير أي رسائل تأكيد. مفاتيح API من ⚙ الإعدادات فوق.\n\
-         تنبيه: أوامرك ولقطات الشاشة بتتبعت للنموذج المختار (Gemini) عشان ينفذ، \
-         والتطبيقات المحظورة (الترمينال والبنوك ومدير كلمات السر) لقطاتها محجوبة.\n",
-    );
     text
+}
+
+/// Wrap a Latin run in Unicode bidi isolates (FSI..PDI) so an RTL
+/// paragraph cannot glue it to neighbouring Arabic or move its
+/// spaces/punctuation to the wrong side ("AlyDeskAiBrave").
+pub(crate) fn isolate_ltr(s: &str) -> String {
+    format!("\u{2066}{s}\u{2069}")
 }
 
 /// Builds the conversation transcript and hands back the exact chunk to
@@ -181,6 +178,19 @@ impl Transcript {
         }
     }
 
+    /// Streaming deltas often arrive without the joining space,
+    /// gluing Arabic to Latin ("AlyDeskAiموقع"). Insert it when both
+    /// sides are word characters.
+    fn spaced(&self, delta: &str) -> String {
+        let prev = self.text.chars().last();
+        let next = delta.chars().next();
+        if prev.is_some_and(|c| c.is_alphanumeric()) && next.is_some_and(|c| c.is_alphanumeric()) {
+            format!(" {delta}")
+        } else {
+            delta.to_string()
+        }
+    }
+
     fn commit(&mut self, chunk: String) -> String {
         self.text.push_str(&chunk);
         if self.text.len() > TRANSCRIPT_CAP {
@@ -208,7 +218,7 @@ impl Transcript {
     /// One streaming delta of Aly's own spoken words (input transcription).
     pub(crate) fn user_delta(&mut self, delta: &str) -> String {
         let chunk = if self.user_open {
-            delta.to_string()
+            self.spaced(delta)
         } else {
             self.user_open = true;
             self.reply_open = false;
@@ -220,11 +230,11 @@ impl Transcript {
     /// One streaming delta of the model's reply.
     pub(crate) fn reply_delta(&mut self, delta: &str) -> String {
         let chunk = if self.reply_open {
-            delta.to_string()
+            self.spaced(delta)
         } else {
             self.reply_open = true;
             self.user_open = false;
-            format!("{}AlyDeskAi: {delta}", self.line_start())
+            format!("{}{}: {delta}", self.line_start(), isolate_ltr("AlyDeskAi"))
         };
         self.commit(chunk)
     }
@@ -463,46 +473,52 @@ mod tests {
         let with_voice = welcome_text(None, None);
         assert!(with_voice.contains("الصوت شغال"));
         assert!(with_voice.contains("إيقاف"));
-        assert!(with_voice.contains("من غير أي رسائل تأكيد"));
-        assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار (Gemini)"));
-        assert!(with_voice.contains("الترمينال والبنوك ومدير كلمات السر"));
+        assert!(
+            with_voice.chars().count() < 400,
+            "welcome stays short: {with_voice}"
+        );
+        assert!(with_voice.contains("لقطات الشاشة بتتبعت للنموذج المختار"));
+
         assert!(with_voice.contains("alydeskai.log"), "{with_voice}");
 
         let without_voice = welcome_text(Some("مفتاح GEMINI_API_KEY مش موجود"), None);
-        assert!(without_voice.contains("الصوت مش متاح دلوقتي: مفتاح GEMINI_API_KEY مش موجود"));
+        assert!(without_voice.contains("الصوت مش متاح: مفتاح GEMINI_API_KEY مش موجود"));
         assert!(!without_voice.contains("الصوت شغال: اتكلم"));
         // Disclosure is present either way.
-        assert!(without_voice.contains("لقطاتها محجوبة"));
+        assert!(without_voice.contains("لقطات الشاشة بتتبعت"));
     }
 
     #[test]
     fn transcript_prefixes_each_reply_turn_once() {
         let mut t = Transcript::new(String::new());
         assert_eq!(t.user("افتح الإكسل"), "إنت: افتح الإكسل\n");
-        assert_eq!(t.reply_delta("تمام، "), "AlyDeskAi: تمام، ");
+        assert_eq!(t.reply_delta("تمام، "), "\u{2066}AlyDeskAi\u{2069}: تمام، ");
         assert_eq!(t.reply_delta("فتحته."), "فتحته.");
         assert_eq!(t.end_reply(), "\n");
         assert_eq!(t.end_reply(), "");
         // Next turn gets its own prefix.
-        assert_eq!(t.reply_delta("حاجة تانية؟"), "AlyDeskAi: حاجة تانية؟");
+        assert_eq!(
+            t.reply_delta("حاجة تانية؟"),
+            "\u{2066}AlyDeskAi\u{2069}: حاجة تانية؟"
+        );
         assert_eq!(
             t.text(),
-            "إنت: افتح الإكسل\nAlyDeskAi: تمام، فتحته.\nAlyDeskAi: حاجة تانية؟"
+            "إنت: افتح الإكسل\n\u{2066}AlyDeskAi\u{2069}: تمام، فتحته.\n\u{2066}AlyDeskAi\u{2069}: حاجة تانية؟"
         );
     }
 
     #[test]
     fn transcript_notes_and_errors_break_the_reply() {
         let mut t = Transcript::new("أهلاً\n".to_string());
-        assert_eq!(t.reply_delta("بشتغل"), "AlyDeskAi: بشتغل");
+        assert_eq!(t.reply_delta("بشتغل"), "\u{2066}AlyDeskAi\u{2069}: بشتغل");
         assert_eq!(t.error("حصلت مشكلة"), "\n⚠ حصلت مشكلة\n");
         assert_eq!(t.note("ملحوظة"), "ملحوظة\n");
         // A user line mid-reply starts cleanly on its own line.
-        assert_eq!(t.reply_delta("لسه"), "AlyDeskAi: لسه");
+        assert_eq!(t.reply_delta("لسه"), "\u{2066}AlyDeskAi\u{2069}: لسه");
         assert_eq!(t.user("وقف"), "\nإنت: وقف\n");
         assert_eq!(
             t.text(),
-            "أهلاً\nAlyDeskAi: بشتغل\n⚠ حصلت مشكلة\nملحوظة\nAlyDeskAi: لسه\nإنت: وقف\n"
+            "أهلاً\n\u{2066}AlyDeskAi\u{2069}: بشتغل\n⚠ حصلت مشكلة\nملحوظة\n\u{2066}AlyDeskAi\u{2069}: لسه\nإنت: وقف\n"
         );
     }
 

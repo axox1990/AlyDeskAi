@@ -313,12 +313,57 @@ impl Owner {
             "owner_command_received typed={owner_typed} state={:?}",
             self.status.state
         ));
-        let instant = self
+        // Cancel phrases act locally and immediately: stop the task
+        // and playback, say one short line, never ask the model and
+        // never retry (Aly 2026-12-21).
+        if instant::is_cancel(&text) {
+            let mic = self.speech.take();
+            let _ = self.interrupt(Ready, "owner_cancel").await;
+            self.speech = mic;
+            if self.speech.is_none() {
+                self.listen();
+            }
+            self.status.state = if self.speech.is_some() {
+                Listening
+            } else {
+                Ready
+            };
+            let _ = self.events.send(SessionEvent::Note("تمام، وقفت.".into()));
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(()));
+            }
+            return;
+        }
+        let mut instant = self
             .desktop
             .capabilities()
             .capture
             .then(|| instant::parse(&text))
             .flatten();
+        // Remember the browser Aly named; a later bare "افتح يوتيوب
+        // في التاب الخالي" targets it, not the default browser.
+        if let Some(Update::SemanticAction { intent, target, .. }) = &mut instant {
+            if intent == "launch_app"
+                && [
+                    "Brave",
+                    "Google Chrome",
+                    "Microsoft Edge",
+                    "Firefox",
+                    "Opera",
+                ]
+                .contains(&target.as_str())
+            {
+                self.last_browser = Some(target.clone());
+            }
+            if intent == "open_site" && !target.contains('\t')
+                && let Some(browser) = self.last_browser.clone() {
+                    *target = format!("{browser}\t{target}");
+                }
+            if intent == "open_site"
+                && let Some((browser, _)) = target.split_once('\t') {
+                    self.last_browser = Some(browser.to_owned());
+                }
+        }
         let error = if matches!(self.status.state, Terminated | Paused | Reviewing) {
             Some(ControlError::Blocked(self.status.state))
         } else if text.trim().is_empty() {
@@ -337,6 +382,7 @@ impl Owner {
             microphone.onset = SpeechOnset::default();
         }
         if let Err(error) = self.interrupt(Running, "new_command").await {
+            self.speech = mic;
             if let Some(reply) = reply {
                 let _ = reply.send(Err(error));
             }
@@ -373,7 +419,7 @@ impl Owner {
             self.prepare_brain(BrainInput::Text(text), reply, ack);
             return;
         };
-        let _ = self.events.send(SessionEvent::Note(ack.to_string()));
+        let _ = ack;
         self.hud_command = Some(Arc::from(text));
         self.submit_instant(update, reply, owner_typed).await;
     }
@@ -764,6 +810,9 @@ impl Owner {
 
 impl Owner {
     pub(in crate::control) fn listen(&mut self) {
+        if self.mic_muted {
+            return;
+        }
         let Some(audio) = self.audio.clone() else {
             return;
         };
@@ -861,7 +910,8 @@ impl Owner {
                     );
                     return;
                 }
-                if self.status.state == Running
+                if instant::is_cancel(&text)
+                    || self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {
                     // Voice-sourced: an instant `open <url>` heard here

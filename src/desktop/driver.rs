@@ -31,6 +31,9 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn activate_spreadsheet(&self) -> bool {
         false
     }
+    fn activate_browser(&self, _name: Option<&str>) -> bool {
+        false
+    }
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
@@ -483,5 +486,8 @@ impl<D: Driver> DesktopBackend for D {
 
     fn activate_spreadsheet(&self) -> bool {
         Driver::activate_spreadsheet(self)
+    }
+    fn activate_browser(&self, name: Option<&str>) -> bool {
+        Driver::activate_browser(self, name)
     }
 }

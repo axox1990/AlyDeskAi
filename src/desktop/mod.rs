@@ -114,6 +114,12 @@ pub trait DesktopBackend: Send + Sync {
     fn activate_spreadsheet(&self) -> bool {
         false
     }
+    /// Bring an already-open browser window to the foreground. `name`
+    /// is a browser name Aly named (Brave/Chrome/Edge/Firefox) or None
+    /// for any browser. True only when verified foreground afterwards.
+    fn activate_browser(&self, _name: Option<&str>) -> bool {
+        false
+    }
     /// Name of the capture helper, when one is used, for diagnostics.
     fn capture_backend(&self) -> Option<&'static str> {
         None

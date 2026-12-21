@@ -160,6 +160,39 @@ unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> i32 {
 /// Aly 2026-12-20: "استخدم نافذة اكسل المفتوحة" was rejected because
 /// the bubble panel held focus; the app must activate Excel itself.
 fn activate_spreadsheet_window() -> bool {
+    activate_window_matching(|title, class| {
+        class.eq_ignore_ascii_case("XLMAIN")
+            || title.contains("excel")
+            || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
+                .iter()
+                .any(|ext| title.contains(ext))
+    })
+}
+
+/// Bring an already-open browser window forward (Aly 2026-12-21:
+/// "افتح يوتيوب في التاب الخالي" opened Edge because the URL went to
+/// the default browser instead of the Brave window in front of him).
+fn activate_browser_window(name: Option<&str>) -> bool {
+    let want = name.map(|n| n.to_ascii_lowercase());
+    activate_window_matching(|title, _class| {
+        let browsers = [
+            ("brave", "brave"),
+            ("chrome", "google chrome"),
+            ("edge", "microsoft edge"),
+            ("firefox", "firefox"),
+            ("opera", "opera"),
+            ("vivaldi", "vivaldi"),
+        ];
+        browsers.iter().any(|(key, suffix)| {
+            want.as_deref().is_none_or(|w| w.contains(key))
+                && (title == *suffix
+                    || title.ends_with(&format!(" - {suffix}"))
+                    || title.ends_with(&format!(" \u{2014} {suffix}")))
+        })
+    })
+}
+
+fn activate_window_matching(matches: impl Fn(&str, &str) -> bool) -> bool {
     unsafe {
         let mut windows: Vec<HWND> = Vec::new();
         EnumWindows(Some(collect_window), (&raw mut windows) as LPARAM);
@@ -174,12 +207,7 @@ fn activate_spreadsheet_window() -> bool {
                 return false;
             }
             let (title, class) = window_text(hwnd);
-            let title = title.to_ascii_lowercase();
-            class.eq_ignore_ascii_case("XLMAIN")
-                || title.contains("excel")
-                || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
-                    .iter()
-                    .any(|ext| title.contains(ext))
+            matches(&title.to_ascii_lowercase(), &class)
         });
         let Some(hwnd) = target else { return false };
         if IsIconic(hwnd) != 0 {
@@ -274,6 +302,9 @@ impl Driver for Win32Desktop {
 
     fn activate_spreadsheet(&self) -> bool {
         activate_spreadsheet_window()
+    }
+    fn activate_browser(&self, name: Option<&str>) -> bool {
+        activate_browser_window(name)
     }
 
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {

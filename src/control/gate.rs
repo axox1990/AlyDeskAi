@@ -839,7 +839,7 @@ pub(super) fn classify_in(
             Update::SemanticAction { intent, .. }
                 if matches!(
                     normalized_intent(intent).as_str(),
-                    "focus_window" | "launch_app" | "open_app" | "start_app" | "open_url"
+                    "focus_window" | "launch_app" | "open_app" | "start_app" | "open_url" | "open_site"
                 )
         );
         let blocked_input = match update {

@@ -4,7 +4,7 @@ use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
 const ECHO_TAIL: Duration = Duration::from_millis(150);
-const VOICE_HOLD: Duration = Duration::from_millis(400);
+const VOICE_HOLD: Duration = Duration::from_millis(800);
 const SILENCE_POWER: f64 = 64.0 * 64.0;
 const MAX_CHUNKS: usize = 1024;
 
@@ -76,9 +76,11 @@ impl EchoGate {
         if speaker < SILENCE_POWER {
             return true;
         }
-        // Require a distinct near-end signal (1.5x speaker RMS) during playback.
-        // The server must still signal speech before we emit a barge-in.
-        if power(pcm) > speaker * 2.25 {
+        // Near-end speech during playback: mic/speaker gains are
+        // unrelated, so the old 2.25x power bar often meant the
+        // server never heard Aly at all. 1.2x plus the server's own
+        // VAD/interrupted signal is the balance (2026-12-21).
+        if power(pcm) > speaker * 1.2 {
             self.voice_until = Some(now + VOICE_HOLD);
             return true;
         }

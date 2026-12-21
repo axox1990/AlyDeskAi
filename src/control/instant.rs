@@ -165,6 +165,72 @@ pub(super) async fn execute(
                 completed_at: Instant::now(),
             }
         }
+        Update::SemanticAction { intent, target, .. }
+            if intent == "launch_app" || intent == "open_url_in_app" =>
+        {
+            let before = work.before().await?;
+            let started_at = Instant::now();
+            work.wait(native::launch(&intent, &target, work.owner_approved))
+                .await?;
+            Receipt {
+                observation_id: before.observation_id,
+                started_at,
+                completed_at: Instant::now(),
+            }
+        }
+        Update::SemanticAction { intent, target, .. } if intent == "open_site" => {
+            // "افتح يوتيوب في التاب الخالي/اللي قدامي" (Aly 2026-12-21):
+            // navigate the browser already in front of him via its
+            // address bar. Never hand the URL to the OS default
+            // browser — that is how YouTube landed in Edge while Brave
+            // was open. target = "BrowserName\turl" or just "url".
+            let (browser, url) = match target.split_once('\t') {
+                Some((b, u)) => (Some(b.to_owned()), u.to_owned()),
+                None => (None, target.clone()),
+            };
+            let before = work.capture(work.capture_request.clone()).await?;
+            let id = before.observation_id;
+            let in_browser = is_browser(before.active_window.as_ref())
+                && browser.as_deref().is_none_or(|b| {
+                    before.active_window.as_ref().is_some_and(|w| {
+                        w.title
+                            .to_ascii_lowercase()
+                            .contains(&b.to_ascii_lowercase())
+                    })
+                });
+            if !in_browser && !work.desktop.activate_browser(browser.as_deref()) {
+                // No such browser window: launch it (named) with the
+                // URL, or fail plainly instead of opening Edge.
+                let Some(name) = browser else {
+                    return Ok(ResultMsg::Failed(
+                        "ما لقيتش متصفح مفتوح أفتح فيه الموقع. افتح المتصفح وكرر الأمر.".into(),
+                    ));
+                };
+                let started_at = Instant::now();
+                work.wait(native::launch(
+                    "open_url_in_app",
+                    &format!("{name}\t{url}"),
+                    work.owner_approved,
+                ))
+                .await?;
+                return Ok(work::executed(
+                    Receipt {
+                        observation_id: id,
+                        started_at,
+                        completed_at: Instant::now(),
+                    },
+                    None,
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let key = |chord: &[&str]| Primitive::Key {
+                chord: chord.iter().map(|k| (*k).to_owned()).collect(),
+            };
+            let _ = work.apply(id, key(&["Ctrl", "l"])).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = work.apply(id, Primitive::Text(url)).await?;
+            work.apply(id, key(&["Enter"])).await?
+        }
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
             let before = work.before().await?;
             let started_at = Instant::now();
@@ -212,6 +278,9 @@ pub(super) fn parse(text: &str) -> Option<Update> {
         return Some(update);
     }
     if let Some(update) = parse_cash_table(text) {
+        return Some(update);
+    }
+    if let Some(update) = parse_open(text) {
         return Some(update);
     }
     if text.chars().count() > 80 {
@@ -416,6 +485,157 @@ fn parse_cash_table(text: &str) -> Option<Update> {
         target: title,
         expected_effect: "Create cash-register table anchored at A1".into(),
     })
+}
+
+/// Aly's cancel phrases: stop the current task now, no model round
+/// trip, no retry (2026-12-21: "لا لا خلاص ما تحاولش" was sent to the
+/// model, which kept trying and talked over him).
+pub(super) fn is_cancel(text: &str) -> bool {
+    let flat = text
+        .trim()
+        .trim_end_matches(['.', '!', '؟', '?'])
+        .replace('ى', "ي")
+        .replace('ة', "ه");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(
+        flat.as_str(),
+        "لا ما تحاولش"
+            | "لا لا ما تحاولش"
+            | "خلاص ما تحاولش"
+            | "لا خلاص ما تحاولش"
+            | "لا لا خلاص ما تحاولش"
+            | "ما تحاولش"
+            | "وقف"
+            | "اوقف"
+            | "استني"
+            | "استنى"
+            | "الغي"
+            | "إلغي"
+            | "خلاص وقف"
+            | "stop"
+            | "cancel"
+            | "never mind"
+    ) || flat.starts_with("ما تحاولش")
+        || flat.contains("خلاص ما تحاولش")
+}
+
+const BROWSERS: &[(&[&str], &str)] = &[
+    (&["brave", "بريف"], "Brave"),
+    (&["chrome", "كروم", "جوجل كروم"], "Google Chrome"),
+    (&["edge", "ايدج", "إيدج"], "Microsoft Edge"),
+    (&["firefox", "فايرفوكس"], "Firefox"),
+    (&["opera", "اوبرا"], "Opera"),
+];
+
+const APPS: &[(&[&str], &str)] = &[
+    (
+        &["excel", "اكسل", "إكسل", "الاكسل", "الإكسل"],
+        "Microsoft Excel",
+    ),
+    (&["word", "وورد", "الوورد"], "Microsoft Word"),
+    (&["powerpoint", "باوربوينت"], "Microsoft PowerPoint"),
+    (&["notepad", "المفكرة", "مفكرة"], "Notepad"),
+    (&["calculator", "الحاسبة", "حاسبة"], "Calculator"),
+    (&["paint", "الرسام"], "Paint"),
+];
+
+const SITES: &[(&[&str], &str)] = &[
+    (&["يوتيوب", "youtube"], "https://www.youtube.com"),
+    (&["جوجل", "google"], "https://www.google.com"),
+    (&["فيسبوك", "facebook"], "https://www.facebook.com"),
+    (
+        &["لينكدإن", "لينكدان", "linkedin"],
+        "https://www.linkedin.com",
+    ),
+    (&["جيت هب", "جيتهب", "github"], "https://github.com"),
+    (&["واتساب", "whatsapp"], "https://web.whatsapp.com"),
+    (&["تويتر", "twitter"], "https://x.com"),
+    (&["انستجرام", "instagram"], "https://www.instagram.com"),
+    (&["جيميل", "gmail"], "https://mail.google.com"),
+];
+
+fn find_named<'a>(flat: &str, table: &'a [(&[&str], &str)]) -> Option<&'a str> {
+    table.iter().find_map(|(names, canonical)| {
+        names
+            .iter()
+            .any(|n| flat.split_whitespace().any(|w| w == *n) || flat.contains(n))
+            .then_some(*canonical)
+    })
+}
+
+/// «افتح المتصفح Brave» / «افتح إكسل» / «افتح موقع يوتيوب في التاب
+/// الخالي» — deterministic, no model, no default-browser detour.
+/// Simple opens were the slowest, wrongest path in the 2026-12-21
+/// video because every one went to Gemini Live first.
+fn parse_open(text: &str) -> Option<Update> {
+    let flat = text
+        .trim()
+        .trim_end_matches(['.', '!', '؟', '?'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lower = flat.to_ascii_lowercase();
+    let rest = ["افتح لي ", "افتحلي ", "افتح ", "شغل ", "open ", "launch "]
+        .iter()
+        .find_map(|verb| lower.strip_prefix(verb).map(|_| &flat[verb.len()..]))?
+        .trim();
+    if rest.is_empty() || rest.chars().count() > 70 {
+        return None;
+    }
+    let rest_lower = rest.to_ascii_lowercase();
+    let browser = find_named(&rest_lower, BROWSERS);
+    // Site: known name or a bare domain.
+    let site = find_named(&rest_lower, SITES)
+        .map(str::to_owned)
+        .or_else(|| {
+            if !rest.contains("موقع") {
+                return None;
+            }
+            rest.split_whitespace().find_map(|w| {
+                let w = w.trim_end_matches(['.', ',', '،']);
+                (w.contains('.')
+                    && w.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-/".contains(c))
+                    && w.rsplit('.').next().is_some_and(|t| t.len() >= 2))
+                .then(|| format!("https://{w}"))
+            })
+        });
+    if let Some(url) = site {
+        // Only when he asked for a site/page/tab, not e.g. "افتح جوجل كروم".
+        // "افتح جوجل كروم" is the browser; "افتح يوتيوب في Brave"
+        // is the site in that browser.
+        let wants_site = rest.contains("موقع")
+            || rest.contains("تاب")
+            || rest.contains("صفحة")
+            || browser.is_none()
+            || !(url.contains("google.com") && browser == Some("Google Chrome"));
+        if wants_site {
+            let target = match browser {
+                Some(name) => format!("{name}\t{url}"),
+                None => url,
+            };
+            return Some(Update::SemanticAction {
+                intent: "open_site".into(),
+                target,
+                expected_effect: "Open site in the browser in front of Aly".into(),
+            });
+        }
+    }
+    if let Some(name) = browser {
+        return Some(Update::SemanticAction {
+            intent: "launch_app".into(),
+            target: name.into(),
+            expected_effect: format!("Open {name}"),
+        });
+    }
+    if let Some(name) = find_named(&rest_lower, APPS) {
+        return Some(Update::SemanticAction {
+            intent: "launch_app".into(),
+            target: name.into(),
+            expected_effect: format!("Open {name}"),
+        });
+    }
+    None
 }
 
 fn is_spreadsheet(window: Option<&WindowInfo>) -> bool {
@@ -758,5 +978,40 @@ mod tests {
             assert_eq!(parse_browser(text, Some(&window)), None);
             assert_eq!(parse_browser(text, None), None);
         }
+    }
+    #[test]
+    fn arabic_open_commands_are_deterministic() {
+        // Aly 2026-12-21 video: these went to the model, took ~100s,
+        // and YouTube opened in Edge instead of the Brave tab.
+        let cases = [
+            ("افتح المتصفح Brave", "launch_app", "Brave"),
+            ("افتح إكسل", "launch_app", "Microsoft Excel"),
+            (
+                "افتح موقع يوتيوب في التاب الخالي",
+                "open_site",
+                "https://www.youtube.com",
+            ),
+            (
+                "افتح يوتيوب في Brave",
+                "open_site",
+                "Brave\thttps://www.youtube.com",
+            ),
+            ("افتح جوجل كروم", "launch_app", "Google Chrome"),
+        ];
+        for (text, intent, target) in cases {
+            match parse(text) {
+                Some(Update::SemanticAction {
+                    intent: i,
+                    target: tg,
+                    ..
+                }) => {
+                    assert_eq!((i.as_str(), tg.as_str()), (intent, target), "{text}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        assert!(is_cancel("لا لا خلاص ما تحاولش"));
+        assert!(is_cancel("وقف"));
+        assert!(!is_cancel("افتح يوتيوب"));
     }
 }
