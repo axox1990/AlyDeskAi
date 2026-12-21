@@ -1172,6 +1172,24 @@ async fn live_speech_filters_speaker_leakage_but_allows_real_barge_in_during_pla
     });
     let mut out = stt.open(context(), rx.boxed());
     assert!(matches!(out.try_next().await.unwrap(),Some(SpeechEvent::Audio(v)) if v.len()==24000));
+    // Server interrupted is honoured immediately (2026-12-21: gating
+    // it on the echo estimate swallowed Aly's barge-in).
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(SpeechEvent::SpeechStarted)
+    );
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(SpeechEvent::Partial("echo".into()))
+    );
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(SpeechEvent::Final("echo".into()))
+    );
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(SpeechEvent::SpeechEnded)
+    );
     assert_eq!(
         out.try_next().await.unwrap(),
         Some(SpeechEvent::Audio(vec![3000]))
@@ -1227,6 +1245,11 @@ async fn live_brain_accepts_one_genuine_interruption_and_rejects_invalid_pcm() {
         out.try_next().await.unwrap(),
         Some(BrainEvent::Audio(_))
     ));
+    assert_eq!(out.try_next().await.unwrap(), Some(BrainEvent::Interrupted));
+    assert_eq!(
+        out.try_next().await.unwrap(),
+        Some(BrainEvent::UserText("echo".into()))
+    );
     assert_eq!(
         out.try_next().await.unwrap(),
         Some(BrainEvent::TextDelta("still playing".into()))
