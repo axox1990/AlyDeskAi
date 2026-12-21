@@ -355,14 +355,17 @@ impl Owner {
             {
                 self.last_browser = Some(target.clone());
             }
-            if intent == "open_site" && !target.contains('\t')
-                && let Some(browser) = self.last_browser.clone() {
-                    *target = format!("{browser}\t{target}");
-                }
             if intent == "open_site"
-                && let Some((browser, _)) = target.split_once('\t') {
-                    self.last_browser = Some(browser.to_owned());
-                }
+                && !target.contains('\t')
+                && let Some(browser) = self.last_browser.clone()
+            {
+                *target = format!("{browser}\t{target}");
+            }
+            if intent == "open_site"
+                && let Some((browser, _)) = target.split_once('\t')
+            {
+                self.last_browser = Some(browser.to_owned());
+            }
         }
         let error = if matches!(self.status.state, Terminated | Paused | Reviewing) {
             Some(ControlError::Blocked(self.status.state))

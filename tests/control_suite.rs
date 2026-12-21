@@ -3469,11 +3469,8 @@ async fn instant_commands_use_the_desktop_and_leave_brain_for_other_prompts() {
     assert_eq!(io.microphones.lock().unwrap().len(), 1);
     assert!(matches!(io.applied.lock().unwrap().as_slice(),
         [(_, Primitive::Scroll { target, delta: -5 })] if *target == NormPoint { x: 0.5, y: 0.5 }));
-    // The typed command is acknowledged immediately, before state changes.
-    assert!(
-        matches!(timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
-            Ok(SessionEvent::Note(note)) if note.contains("وصلني الأمر"))
-    );
+    // Instant commands get no filler ack note (2026-12-21): the
+    // result/state change is the acknowledgement.
     for expected in [SessionState::Running, SessionState::Listening] {
         assert!(
             matches!(timeout(Duration::from_secs(2), events.recv()).await.unwrap(), Ok(SessionEvent::State(state)) if state == expected)
