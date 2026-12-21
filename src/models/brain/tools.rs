@@ -131,12 +131,6 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             &["ms"],
         ),
         function(
-            "stop",
-            "Shut down and exit the DeskDive assistant session immediately. Never call stop to complete a normal user request; finish by responding to the user with no tool calls instead.",
-            json!({}),
-            &[],
-        ),
-        function(
             "circle",
             &drawing("Draw a circle at a point in [0,1] with radius_px > 0."),
             json!({"center":point,"radius_px":{"type":"number","description":"Radius in pixels, greater than zero."}}),

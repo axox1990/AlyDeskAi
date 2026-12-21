@@ -535,7 +535,8 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn set_text(hwnd: HWND, text: &str) {
-    let wide = wide(text);
+    // Win32 multiline EDIT wants CRLF; bare LF clips/glues lines.
+    let wide = wide(&text.replace('\n', "\r\n"));
     unsafe {
         SetWindowTextW(hwnd, wide.as_ptr());
     }
@@ -1201,7 +1202,12 @@ fn append_transcript(state: &GuiState, chunk: &str) {
         }
         let end = GetWindowTextLengthW(edit);
         SendMessageW(edit, EM_SETSEL, end as WPARAM, end as LPARAM);
-        SendMessageW(edit, EM_REPLACESEL, 0, wide(chunk).as_ptr() as LPARAM);
+        SendMessageW(
+            edit,
+            EM_REPLACESEL,
+            0,
+            wide(&chunk.replace('\n', "\r\n")).as_ptr() as LPARAM,
+        );
         SendMessageW(edit, EM_SCROLLCARET, 0, 0);
     }
 }
@@ -1658,6 +1664,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_COMMAND => {
+            // The model is blind to this panel (excluded from
+            // capture) yet its synthetic clicks land here: a click
+            // aimed under the panel must never press Stop/Send/Mic
+            // (Aly 2026-12-21 false stop). Only Aly's physical
+            // input operates the panel.
+            if crate::desktop::win32::is_own_input() {
+                return 0;
+            }
             let id = wp & 0xffff;
             let code = (wp >> 16) as u32;
             match (id, code) {

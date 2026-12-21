@@ -1175,7 +1175,11 @@ impl Session {
                         }
                     }
                 }
+                // AUDIO mode: outputTranscription below is the one
+                // text source; modelTurn text parts duplicate it and
+                // glued the panel transcript.
                 if let Some(text) = part["text"].as_str()
+                    && false
                     && let Destination::Brain(events) = destination
                 {
                     if !text.is_empty() {

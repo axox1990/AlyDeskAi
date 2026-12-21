@@ -3023,13 +3023,12 @@ async fn chat_tools_distinguish_stop_from_completion_and_normalize_string_query_
     let server = tokio::spawn(async move {
         let req = Request::read(&listener).await;
         let tools = req.json()["tools"].as_array().unwrap().clone();
-        let stop_desc = tools
-            .iter()
-            .find(|t| t["function"]["name"] == "stop")
-            .unwrap()["function"]["description"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        // No model "stop" tool (2026-12-21): stopping is Aly's
+        // deliberate action only; the model finishes by replying.
+        assert!(
+            !tools.iter().any(|t| t["function"]["name"] == "stop"),
+            "model must not be offered a stop tool"
+        );
         let click_desc = tools
             .iter()
             .find(|t| t["function"]["name"] == "click")
@@ -3037,7 +3036,6 @@ async fn chat_tools_distinguish_stop_from_completion_and_normalize_string_query_
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(stop_desc.contains("Never call stop to complete"));
         assert!(click_desc.contains("uncertain"));
         req.chat(
             &[
