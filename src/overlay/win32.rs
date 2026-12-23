@@ -173,6 +173,9 @@ pub(super) struct Windows {
     excluded: bool,
     visible: bool,
     target: Option<HWND>,
+    /// Guardian registration that hands the foreground back to `target`
+    /// if the process panics mid-edit (see guardian.rs).
+    foreground_guard: Option<u64>,
     _pixels: PhysicalPixels,
 }
 
@@ -206,6 +209,7 @@ impl Windows {
             excluded,
             visible: false,
             target: None,
+            foreground_guard: None,
             _pixels: pixels,
         })
     }
@@ -293,7 +297,21 @@ impl Surfaces for Windows {
         if editing && self.target.is_none() {
             // The controller has now acknowledged BeginEdit by presenting
             // Editing. Earlier passive clicks never activate this window.
-            self.target = Some(unsafe { GetForegroundWindow() });
+            let target = unsafe { GetForegroundWindow() };
+            self.target = Some(target);
+            // If we panic while the panel holds the foreground, hand it
+            // back to Aly's app instead of stranding focus on a dead panel.
+            let target_addr = target as usize;
+            let pill_addr = self.pill.0 as usize;
+            self.foreground_guard = Some(crate::guardian::register(
+                "restore-foreground-after-edit",
+                move || unsafe {
+                    let target = target_addr as HWND;
+                    if GetForegroundWindow() == pill_addr as HWND && IsWindow(target) != 0 {
+                        SetForegroundWindow(target);
+                    }
+                },
+            ));
             if self.visible
                 && let Err(error) = self.focus_editor()
             {
@@ -301,6 +319,9 @@ impl Surfaces for Windows {
                 return Err(error);
             }
         } else if !editing && let Some(target) = self.target.take() {
+            if let Some(guard) = self.foreground_guard.take() {
+                crate::guardian::unregister(guard);
+            }
             PENDING.with_borrow_mut(|state| state.high_surrogate = None);
             unsafe {
                 // If the user switched apps, honor that choice.

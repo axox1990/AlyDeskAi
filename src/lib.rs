@@ -4,6 +4,7 @@ pub mod control;
 pub mod desktop;
 pub mod diag;
 pub mod features;
+pub mod guardian;
 pub mod gui;
 pub mod keys;
 pub mod mcp;

@@ -820,6 +820,9 @@ fn dispatch_inner(cli: Cli) -> Result<(), Error> {
 }
 
 fn main() -> ExitCode {
+    // Restore any desktop state we changed (e.g. panel-stolen foreground)
+    // even if a thread panics. See guardian.rs.
+    alydeskai::guardian::install_panic_hook();
     match dispatch(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -61,6 +61,19 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\alydeskai.exe"; Description: "Launch AlyDeskAi now (first run opens API-key setup)"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ Backup-before-touch (Win-Lite installer pattern): keep the previous
+  executable as alydeskai.exe.bak so an upgrade can be rolled back by
+  renaming it, before Setup overwrites anything. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExistingExe: String;
+begin
+  Result := '';
+  ExistingExe := ExpandConstant('{app}\alydeskai.exe');
+  if FileExists(ExistingExe) then
+    FileCopy(ExistingExe, ExistingExe + '.bak', False);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
