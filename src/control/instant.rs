@@ -271,7 +271,29 @@ async fn ensure_spreadsheet(
 
 pub(super) fn parse(text: &str) -> Option<Update> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || text.chars().count() > 80 {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if [
+        " and ",
+        " then ",
+        "然后",
+        "接着",
+        "并且",
+        " و",
+        "وبعدين",
+        "بعد كده",
+        "ثم",
+        "بعدها",
+        ";",
+        "，",
+        "،",
+        ",",
+    ]
+    .iter()
+    .any(|connector| lower.contains(connector))
+    {
         return None;
     }
     if let Some(update) = parse_write_cell(text) {
@@ -282,16 +304,6 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     }
     if let Some(update) = parse_open(text) {
         return Some(update);
-    }
-    if text.chars().count() > 80 {
-        return None;
-    }
-    let lower = text.to_ascii_lowercase();
-    if [" and ", " then ", "然后", "接着", "并且", ";", "，", ","]
-        .iter()
-        .any(|connector| lower.contains(connector))
-    {
-        return None;
     }
     if lower.starts_with("open ") {
         return open_url(text["open ".len()..].trim());
@@ -843,6 +855,10 @@ mod tests {
             "clear;scroll down",
             "clear,scroll down",
             "清除标注，向上滚",
+            "افتح إكسل واكتب 999 في الخلية A1",
+            "اعمل جدول حركات الصندوق وبعدين احفظ الملف",
+            "افتح يوتيوب ثم ابحث",
+            "افتح جوجل كروم، افتح يوتيوب",
             "scroll down 0",
             "scroll up -5",
             "scroll down 3 pages",

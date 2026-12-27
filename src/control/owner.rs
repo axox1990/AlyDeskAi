@@ -843,9 +843,17 @@ impl Owner {
         let cancels_reviewed = matches!(update, Update::Cancelled(_))
             && self.active_command.as_ref() == Some(&envelope.command_id)
             && envelope.observation_id == self.review_observation;
+        // Deterministic non-coordinate steps (Key/Text/Wait) may proceed across
+        // observation updates inside the same batch. Coordinate-based actions
+        // (Click/Drag/Scroll/Move) and SceneDelta still require the fresh frame.
+        let non_coordinate_step = matches!(
+            update,
+            Update::Ready(Action::Key { .. } | Action::Text(_) | Action::Wait(_))
+        );
         if envelope.observation_id.is_some()
             && envelope.observation_id != status.observation_id
             && !cancels_reviewed
+            && !non_coordinate_step
         {
             return Some(Ok(self.nack("Stale observation")));
         }
