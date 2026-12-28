@@ -670,7 +670,9 @@ fn is_spreadsheet(window: Option<&WindowInfo>) -> bool {
         || ["excel", "calc", "sheets", "numbers"]
             .iter()
             .any(|name| app.contains(name) || title.contains(name))
-        || ["إكسل", "اكسل", "مصنف"].iter().any(|name| title.contains(name))
+        || ["إكسل", "اكسل", "مصنف"]
+            .iter()
+            .any(|name| title.contains(name))
         || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
             .iter()
             .any(|ext| title.contains(ext))
@@ -1053,7 +1055,10 @@ mod tests {
         assert!(is_spreadsheet(Some(&make("XLMAIN", "Book1"))));
         assert!(is_spreadsheet(Some(&make("XLMAIN", "مصنف1"))));
         assert!(is_spreadsheet(Some(&make("XLMAIN", ""))));
-        assert!(is_spreadsheet(Some(&make("ApplicationFrameWindow", "إكسل"))));
+        assert!(is_spreadsheet(Some(&make(
+            "ApplicationFrameWindow",
+            "إكسل"
+        ))));
         assert!(!is_spreadsheet(Some(&make("Notepad", "notes.txt"))));
     }
 }
