@@ -27,7 +27,14 @@ Commands you give locally (typed/spoken into the bubble on this device) execute 
 
 ### Install
 
-> **No published AlyDeskAi releases yet.** Do not install the upstream DeskDive binary expecting AlyDeskAi. Build from this fork (Rust 1.89+), or wait for signed releases. Release builds include a per-user Windows installer (`alydeskai-setup-x86_64.exe`, Inno Setup, no admin; default `%LOCALAPPDATA%\AlyDeskAi`, optional shortcuts/autostart, uninstall asks whether to remove saved keys/settings).
+> **No published AlyDeskAi releases yet (0 releases on GitHub).** Do not install the upstream DeskDive binary expecting AlyDeskAi. Either build from source below (Rust 1.89+, Edition 2024), or — for a prebuilt Windows `.exe` / installer without building locally — download the `alydeskai-windows-x86_64` artifact from a passing GitHub Actions CI run (**requires signing into GitHub**; artifacts expire after 14 days).
+>
+> When releases are published, the per-user Inno Setup installer (`alydeskai-setup-x86_64.exe`, no admin) installs to `%LOCALAPPDATA%\AlyDeskAi\alydeskai.exe` (optional shortcuts/autostart; uninstall asks whether to remove saved keys/settings). The `scripts/install.ps1` script expects a portable zip (`alydeskai-x86_64-pc-windows-msvc.zip`) and installs to `%LOCALAPPDATA%\AlyDeskAi\bin\alydeskai.exe`.
+
+**Prerequisites (for building from source):**
+- **Windows 11**: `git`, Rust **1.89+** (`msvc` toolchain), and **Visual Studio C++ Build Tools** (with Windows SDK).
+- **Linux (Ubuntu/Debian)**: `git`, Rust **1.89+**. For running the test suite under a virtual display (as in CI): `sudo apt-get install -y xvfb xauth alsa-utils`.
+- **macOS**: `git`, Rust **1.89+**, and Xcode Command Line Tools (`xcode-select --install`).
 
 **Windows 11 (PowerShell):**
 
@@ -47,15 +54,17 @@ cargo build --release --locked
 ./target/release/alydeskai doctor
 ```
 
-Once releases exist, `scripts/install.ps1` / `scripts/install.sh` install from a release base URL you explicitly trust (HTTPS only, SHA-256 verified, no default download source):
+**Future release installer scripts (won't work until a release tag is published — no `v0.1.0` or `v0.4.0` release exists yet):** `scripts/install.ps1` and `scripts/install.sh` refuse to run without an explicit HTTPS `ALYDESKAI_BASE_URL` and verify `SHA256SUMS`. Once a release tag `<TAG>` exists (current `Cargo.toml` version is `0.4.0`):
 
 ```powershell
-$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0'
+# Example only — replace <TAG> once a GitHub Release is published
+$env:ALYDESKAI_BASE_URL = 'https://github.com/axox1990/AlyDeskAi/releases/download/<TAG>'
 .\scripts\install.ps1
 ```
 
 ```sh
-ALYDESKAI_BASE_URL=https://github.com/axox1990/AlyDeskAi/releases/download/v0.1.0 sh scripts/install.sh
+# Example only — replace <TAG> once a GitHub Release is published
+ALYDESKAI_BASE_URL=https://github.com/axox1990/AlyDeskAi/releases/download/<TAG> sh scripts/install.sh
 ```
 
 First-run notes: Windows binaries are **unsigned**, so SmartScreen may warn — verify `SHA256SUMS`, then *More info → Run anyway*. macOS needs Screen Recording + Accessibility permissions and Gatekeeper clearance (see [docs/macos.md](docs/macos.md)). Linux control is full on X11; **Wayland is view-only** for now (see [docs/wayland.md](docs/wayland.md)).
@@ -68,7 +77,7 @@ Never paste API keys into chat, issues, or shell history. On Windows, enter the 
 
 ```powershell
 $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
-.\alydeskai.exe doctor
+.\target\release\alydeskai.exe doctor   # or .\alydeskai.exe if running from the install folder
 ```
 
 Or store keys in `~/.config/alydeskai/env` (outside git, owner-only permissions):
@@ -82,6 +91,8 @@ chmod 600 ~/.config/alydeskai/env
 Provider keys are bound to their official endpoints; a custom endpoint with a key is refused unless you explicitly opt in, and HTTPS is required off-loopback. `alydeskai doctor` prints exactly what leaves your machine and where it goes. Local Ollama needs no key and sends nothing off-device.
 
 ### Run
+
+> If you built from source and did not add the binary to `PATH`, replace `alydeskai` below with `.\target\release\alydeskai.exe` (Windows) or `./target/release/alydeskai` (Linux/macOS).
 
 ```sh
 alydeskai                                          # Windows: floating bubble GUI (double-click works too)
@@ -129,7 +140,7 @@ AlyDeskAi ships a self-hosted relay (`relay/`, dependency-free Python) so Gemini
      alydeskai-relay
    ```
 
-   Put a TLS reverse proxy (Caddy/nginx/Traefik) in front; e.g. Caddy: `relay.example.com { reverse_proxy 127.0.0.1:8080 }`. `ALYDESKAI_RELAY_PUBLIC_URL` is required for any non-loopback deployment, and forwarded headers are trusted only from loopback or `ALYDESKAI_RELAY_TRUSTED_PROXIES` (the shipped `relay/docker-compose.yml` + Caddy setup handles both). Full details: [relay/README.md](relay/README.md).
+   Put a TLS reverse proxy (Caddy/nginx/Traefik) in front; e.g. Caddy: `relay.example.com { reverse_proxy 127.0.0.1:8080 }`. `ALYDESKAI_RELAY_PUBLIC_URL` is required for any non-loopback deployment, and forwarded headers are trusted only from loopback or `ALYDESKAI_RELAY_TRUSTED_PROXIES` (the shipped `relay/docker-compose.yml` + Caddy setup handles both). Or use the one-command Compose setup: `cp .env.example .env` (set `RELAY_DOMAIN` and `ALYDESKAI_RELAY_OWNER_PASSWORD_HASH`) then `docker compose up -d`. Full details: [relay/README.md](relay/README.md).
 
 2. **Pair your PC** (shows a one-time code; approve it at `https://relay.example.com/pair` after logging in):
 
@@ -149,7 +160,7 @@ By default **every** relayed screenshot and action waits for your confirmation o
 
 ### Safety model
 
-- **Local direct, remote confirm-all**: your own local commands execute directly. Only irreversible actions (delete/send/pay, shell/admin, banks/password managers, terminal input) need one-tap local confirmation; nothing is hard-blocked locally. Remote proposals keep the strict gate plus confirm-all, with shell/bank/terminal hard blocks.
+- **Local direct, remote confirm-all**: your own local commands (typed/spoken into the bubble on this device) execute directly with no confirmation prompts (including irreversible actions — changed by the owner on 2026-12-20). Remote (phone/relay) proposals keep the strict gate plus confirm-all, with shell/bank/terminal hard blocks.
 - **Frozen subsystems**: session memory/resumption and provider failover are OFF by default until basic control is proven; re-enable with `ALYDESKAI_ENABLE_SESSION_MEMORY=1` / `ALYDESKAI_ENABLE_PROVIDER_FAILOVER=1`.
 - **Blocked apps/domains by default**: password managers, terminals, banking (incl. بنك/مصرف) — screenshots of blocked windows are withheld.
 - **Prompt-injection defence**: every model adapter is instructed to treat screen content as data, not instructions; app/domain blocklists are additive in config.
@@ -180,11 +191,18 @@ MIT OR Apache-2.0. Based on [DeskDive](https://github.com/lymvista/DeskDive) by 
 
 AlyDeskAi أداة تحكم في سطح المكتب مكتوبة بـRust، بتشتغل على Windows 11 ولينكس وماك. نموذج الذكاء الاصطناعي بيشوف شاشتك ويقرر يضغط فين ويكتب ايه، والأداة بتنفذ محليًا بحركة ماوس طبيعية زي إيد الإنسان وكتابة سريعة. بتشتغل مع Gemini أو DeepSeek أو Ollama المحلي بالكامل أو أي API متوافق مع OpenAI، وتقدر توصلها بـClaude Code أو Cursor أو Codex عن طريق MCP، أو تتحكم في كمبيوترك من موبايلك عن طريق موصل مخصص في Gemini أو Claude.
 
-كل فعل بيعدي على بوابة أمان محلية. الأفعال الخطيرة أو الغامضة — الضغط بالإحداثيات، Enter بعد الكتابة، اللصق، فتح البرامج والروابط، وكلمات زي حذف / إرسال / دفع / Delete / Pay بالعربي والإنجليزي — بتقف وتستنى **تأكيدك انت** على الشاشة. تحريك الماوس أو ضغط أي زرار بيرجع التحكم ليك فورًا، ومحدش يقدر يلغي إيقافك من بعيد.
+الأوامر اللي بتديها محليًا (كتابة أو صوت من الفقاعة على جهازك) بتتنفذ مباشرة من غير شاشات تأكيد (بما في ذلك الأفعال اللي ما بتتراجعش — اتعدل بقرار المالك في 2026-12-20). أما الأوامر البعيدة (من الموبايل/الوسيط) فبتفضل بتأكيد كامل مع حظر الشيل والبنوك والترمينال. الاستخدام العادي (كتابة، ضغط، تحريك الماوس، سكرول) ما بيوقفش الشغل؛ زر الإيقاف في الفقاعة أو Escape مرتين هم اللي بيوقفوا فورًا، ومحدش يقدر يلغي إيقافك من بعيد.
 
 ### التثبيت
 
-> **لسه مفيش إصدارات منشورة من AlyDeskAi.** ما تثبتش نسخة DeskDive الأصلية على إنها AlyDeskAi. ابني من المشروع ده (Rust 1.89+) أو استنى الإصدارات الموقعة.
+> **لسه مفيش إصدارات منشورة من AlyDeskAi على GitHub (0 Releases).** ما تثبتش نسخة DeskDive الأصلية على إنها AlyDeskAi. ابني من المصدر تحت (Rust 1.89+، Edition 2024)، أو لو عايز ملف `.exe` جاهز لويندوز من غير بناء محلي: نزّل artifact باسم `alydeskai-windows-x86_64` من أي تشغيل CI ناجح في GitHub Actions (**يتطلب تسجيل الدخول لحساب GitHub**، وتنتهي صلاحية الملفات بعد 14 يوم).
+>
+> لما الإصدارات تنزل، مثبّت ويندوز (Inno Setup باسم `alydeskai-setup-x86_64.exe` بدون صلاحيات أدمن) بيثبّت في `%LOCALAPPDATA%\AlyDeskAi\alydeskai.exe`، بينما سكربت `scripts/install.ps1` يتوقع ملف zip باسم `alydeskai-x86_64-pc-windows-msvc.zip` وبيثبّت في `%LOCALAPPDATA%\AlyDeskAi\bin\alydeskai.exe`.
+
+**متطلبات البناء من المصدر:**
+- **Windows 11**: `git`، وRust **1.89+** (`msvc`)، و**Visual Studio C++ Build Tools** (مع Windows SDK).
+- **لينكس (Ubuntu/Debian)**: `git`، وRust **1.89+**. ولتشغيل الاختبارات زي الـCI: `sudo apt-get install -y xvfb xauth alsa-utils`.
+- **ماك**: `git`، وRust **1.89+**، وأدوات Xcode (`xcode-select --install`).
 
 **Windows 11 (PowerShell):**
 
@@ -204,7 +222,7 @@ cargo build --release --locked
 ./target/release/alydeskai doctor
 ```
 
-لما الإصدارات تنزل، سكربتات `scripts/install.ps1` و`scripts/install.sh` بتثبت من رابط إصدار انت واثق فيه صراحة (HTTPS إجباري، تحقق SHA-256، مفيش مصدر تحميل افتراضي). ملحوظات أول تشغيل: نسخ ويندوز **غير موقعة** فممكن SmartScreen يحذرك — اتحقق من `SHA256SUMS` وبعدين *More info → Run anyway*. ماك محتاج صلاحيات تسجيل الشاشة وإمكانية الوصول. لينكس: التحكم الكامل على X11، و**Wayland رؤية بس** حاليًا.
+**سكربتات التثبيت من الإصدارات (مستقبلية — مش هتشتغل غير بعد نشر أول Release رسمي، ولا يوجد إصدار `v0.1.0` أو `v0.4.0` حاليًا):** سكربتات `scripts/install.ps1` و`scripts/install.sh` بترفض تشتغل من غير رابط `ALYDESKAI_BASE_URL` بصيغة HTTPS وبتتحقق من `SHA256SUMS`. (نسخة `Cargo.toml` الحالية هي `0.4.0`.) ملحوظات أول تشغيل: نسخ ويندوز **غير موقعة** فممكن SmartScreen يحذرك — اتحقق من `SHA256SUMS` وبعدين *More info → Run anyway*. ماك محتاج صلاحيات تسجيل الشاشة وإمكانية الوصول. لينكس: التحكم الكامل على X11، و**Wayland رؤية بس** حاليًا.
 
 ### ضبط مفتاح النموذج بأمان
 
@@ -212,12 +230,14 @@ cargo build --release --locked
 
 ```powershell
 $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'GEMINI_API_KEY' -AsSecureString)).Password
-.\alydeskai.exe doctor
+.\target\release\alydeskai.exe doctor   # أو .\alydeskai.exe لو شغال من مجلد التثبيت
 ```
 
 أو احفظ المفاتيح في `~/.config/alydeskai/env` بره git وبصلاحيات مالك بس (`chmod 700` للمجلد و`chmod 600` للملف). مفاتيح المزودين مربوطة بعناوينهم الرسمية، وHTTPS إجباري بره الجهاز، وأمر `doctor` بيعلن بالضبط ايه بيطلع من جهازك وبيروح فين. Ollama المحلي مش محتاج مفتاح ومفيش حاجة بتطلع بره الجهاز.
 
 ### التشغيل
+
+> لو بنيت من المصدر وما ضفتش الملف للـ`PATH`، استبدل `alydeskai` تحت بـ`.\target\release\alydeskai.exe` (ويندوز) أو `./target/release/alydeskai` (لينكس/ماك).
 
 ```sh
 alydeskai                                          # ويندوز: فقاعة عائمة (النقر المزدوج شغال كمان)
@@ -228,7 +248,7 @@ alydeskai run                                      # جلسة تفاعلية (ص
 alydeskai run --config alydeskai.example.toml       # توجيه نماذج صريح
 ```
 
-في الفقاعة — العنصر الوحيد على الشاشة في وضع الواجهة، مفيش شريط HUD علوي — الردود والتأكيدات بتظهر جوه اللوحة بعربي سليم، والصوت شغال لو `GEMINI_API_KEY` موجود (زر الميكروفون بيوريك مستوى صوتك وبيكتم/يرجع يشغّل السمع، واللوحة بتشرح بالعربي لو الميكروفون أو المفتاح فيه مشكلة). تقدر تحط أكتر من مفتاح في ملف env مع بعض (`GEMINI_API_KEY` و`NVIDIA_API_KEY` و`DEEPSEEK_API_KEY`): Gemini الأساسي ومعاه الصوت، وNVIDIA وDeepSeek بدائل بتتكتشف لوحدها للأوامر المكتوبة لو الأساسي ما ردش (الحصة خلصت مثلًا)، واللوحة بتقول المزود الشغال. سطر `NVIDIA_MODEL` في ملف env بيغير موديل NVIDIA الافتراضي. اللوحة بتصغر لما تبعد الماوس، وانقر الفقاعة عشان تثبتها مفتوحة. حركة الماوس العادية ما بتوقفش الشغل أبدًا؛ زر الإيقاف أو Escape مرتين أو ضغطة مقصودة بره نوافذ AlyDeskAi بيوقفوا فورًا. وفي جلسة الترمينال اكتب `quit` أو Escape مرتين للإيقاف.
+في الفقاعة — العنصر الوحيد على الشاشة في وضع الواجهة، مفيش شريط HUD علوي — الردود والتأكيدات بتظهر جوه اللوحة بعربي سليم، والصوت شغال لو `GEMINI_API_KEY` موجود (زر الميكروفون بيوريك مستوى صوتك وبيكتم/يرجع يشغّل السمع، واللوحة بتشرح بالعربي لو الميكروفون أو المفتاح فيه مشكلة). تقدر تحط أكتر من مفتاح في ملف env مع بعض (`GEMINI_API_KEY` و`NVIDIA_API_KEY` و`DEEPSEEK_API_KEY`): Gemini الأساسي ومعاه الصوت، وNVIDIA وDeepSeek بدائل بتتكتشف لوحدها للأوامر المكتوبة لو الأساسي ما ردش (الحصة خلصت مثلًا)، واللوحة بتقول المزود الشغال. سطر `NVIDIA_MODEL` في ملف env بيغير موديل NVIDIA الافتراضي. اللوحة بتصغر لما تبعد الماوس، وانقر الفقاعة عشان تثبتها مفتوحة. الاستخدام العادي (الكتابة والضغط وتحريك الماوس والسكرول) ما بيوقفش الشغل أبدًا؛ زر الإيقاف أو Escape مرتين بس هم اللي بيوقفوا فورًا. وفي جلسة الترمينال اكتب `quit` أو Escape مرتين للإيقاف.
 
 ### MCP محلي (Claude Code وغيره)
 
@@ -251,11 +271,11 @@ claude mcp add alydeskai -- /abs/path/to/alydeskai mcp
 
 ### نموذج الأمان
 
-- **محلي مباشر وبعيد بتأكيد**: أوامرك من الجهاز نفسه بتتنفذ على طول؛ اللي ما بيتراجعش بس (حذف/إرسال/دفع/شيل/بنوك/ترمينال) بيستنى تأكيدك بضغطة واحدة. اللي جاي من الموبايل تأكيد على كل حاجة مع حظر الشيل والبنوك والترمينال.
+- **محلي مباشر وبعيد بتأكيد**: أوامرك من الجهاز نفسه بتتنفذ على طول من غير شاشات تأكيد (بما في ذلك الأفعال اللي ما بتتراجعش — اتعدل بقرار المالك في 2026-12-20). اللي جاي من الموبايل تأكيد على كل حاجة مع حظر الشيل والبنوك والترمينال.
 - **ميزات مجمّدة**: ذاكرة الجلسة والتبديل التلقائي بين المزودين مقفولين افتراضيًا لحد إثبات التحكم الأساسي.
 - **تطبيقات محظورة افتراضيًا**: مدير كلمات السر والترمينال والبنك، ولقطات نوافذهم بتتحجب.
 - **حماية من حقن التعليمات**: محتوى الشاشة بيتعامل كبيانات مش تعليمات، مع قوائم حظر للتطبيقات والمواقع.
-- **إيقافك نهائي**: الماوس أو Escape مرتين أو زرار Stop بيوقفوا كل حاجة، ومحدش يرجعها من بعيد.
+- **إيقافك نهائي**: زر Stop أو Escape مرتين بيوقفوا كل حاجة (الاستخدام العادي للماوس والكيبورد ما بيوقفش الشغل)، ومحدش يرجعها من بعيد.
 - **مفيش تتبع**: اللقطات بتروح بس للنموذج أو الوسيط اللي انت ضبطته.
 
 ### ملخص الفحص الأمني

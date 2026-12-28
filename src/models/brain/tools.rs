@@ -94,7 +94,7 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "click",
-            "Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.",
+            "Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot before clicking again; only finish when the ENTIRE user request is complete (not on intermediate or uncertain visual changes).",
             json!({"target":target,
             "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX}}),
             &["target"],
@@ -193,7 +193,7 @@ pub(super) fn chat_declarations(motor: super::MotorMode) -> Vec<Value> {
         {
             tool["parameters"]["properties"]["finish_on_success"] = json!({
                 "type":"boolean",
-                "description":"Set true when this single action completes the user's request and no further step or written answer is needed."
+                "description":"Set true ONLY for single-step requests where this action completes the entire user request and no further step or written answer is needed. Never set true on intermediate steps of multi-step commands."
             });
         }
     }

@@ -83,6 +83,9 @@ impl Report {
 }
 
 async fn executable(command: &mut Command) -> bool {
+    // CREATE_NO_WINDOW: keep diagnostic probes from flashing console windows.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     let probe = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
