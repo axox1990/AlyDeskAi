@@ -666,9 +666,11 @@ fn is_spreadsheet(window: Option<&WindowInfo>) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let title = window.title.to_ascii_lowercase();
-    ["excel", "calc", "sheets", "numbers"]
-        .iter()
-        .any(|name| app.contains(name) || title.contains(name))
+    app == "xlmain"
+        || ["excel", "calc", "sheets", "numbers"]
+            .iter()
+            .any(|name| app.contains(name) || title.contains(name))
+        || ["إكسل", "اكسل", "مصنف"].iter().any(|name| title.contains(name))
         || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
             .iter()
             .any(|ext| title.contains(ext))
@@ -1038,5 +1040,20 @@ mod tests {
         assert!(is_cancel("لا لا خلاص ما تحاولش"));
         assert!(is_cancel("وقف"));
         assert!(!is_cancel("افتح يوتيوب"));
+    }
+
+    #[test]
+    fn xlmain_and_arabic_excel_windows_are_spreadsheets() {
+        let make = |app: &str, title: &str| WindowInfo {
+            id: "0x1".into(),
+            title: title.into(),
+            app: Some(app.into()),
+            bounds: None,
+        };
+        assert!(is_spreadsheet(Some(&make("XLMAIN", "Book1"))));
+        assert!(is_spreadsheet(Some(&make("XLMAIN", "مصنف1"))));
+        assert!(is_spreadsheet(Some(&make("XLMAIN", ""))));
+        assert!(is_spreadsheet(Some(&make("ApplicationFrameWindow", "إكسل"))));
+        assert!(!is_spreadsheet(Some(&make("Notepad", "notes.txt"))));
     }
 }
