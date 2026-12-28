@@ -843,13 +843,16 @@ impl Owner {
         let cancels_reviewed = matches!(update, Update::Cancelled(_))
             && self.active_command.as_ref() == Some(&envelope.command_id)
             && envelope.observation_id == self.review_observation;
-        // Deterministic non-coordinate steps (Key/Text/Wait) may proceed across
-        // observation updates inside the same batch. Coordinate-based actions
+        // Deterministic non-coordinate steps (Key/Text/Wait) may proceed when
+        // observation_id advances between steps in the same batch, as long as
+        // the current observation is still valid (not invalidated to None after
+        // a capture failure or focus/tab switch). Coordinate-based actions
         // (Click/Drag/Scroll/Move) and SceneDelta still require the fresh frame.
-        let non_coordinate_step = matches!(
-            update,
-            Update::Ready(Action::Key { .. } | Action::Text(_) | Action::Wait(_))
-        );
+        let non_coordinate_step = status.observation_id.is_some()
+            && matches!(
+                update,
+                Update::Ready(Action::Key { .. } | Action::Text(_) | Action::Wait(_))
+            );
         if envelope.observation_id.is_some()
             && envelope.observation_id != status.observation_id
             && !cancels_reviewed
