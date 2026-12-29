@@ -163,6 +163,9 @@ fn activate_spreadsheet_window() -> bool {
     activate_window_matching(|title, class| {
         class.eq_ignore_ascii_case("XLMAIN")
             || title.contains("excel")
+            || ["إكسل", "اكسل", "مصنف"]
+                .iter()
+                .any(|name| title.contains(name))
             || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
                 .iter()
                 .any(|ext| title.contains(ext))

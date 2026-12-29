@@ -203,6 +203,23 @@ impl Work {
             ));
         }
         let mut before = self.before().await?;
+        // Observation-bound (NOCA): cheap foreground read before
+        // acting; if the WINDOW changed since planning, abort and
+        // let the brain replan — never act blind on a window Aly
+        // already left. Same window: typing steps stay valid.
+        if let (Some(planned_window), Some(fresh_window)) =
+            (&before.active_window, &self.desktop.active_window())
+            && planned_window.id != fresh_window.id
+            && !matches!(update, Update::SemanticAction { .. })
+        {
+            let planned_title = planned_window.title.clone();
+            let fresh_title = fresh_window.title.clone();
+            // Fresh frame so the brain replans on reality.
+            let _ = self.capture(self.capture_request.clone()).await;
+            return Ok(ResultMsg::Failed(format!(
+                "النافذة اتغيرت من «{planned_title}» لـ«{fresh_title}» قبل التنفيذ، ما نفذتش. بص على اللقطة الجديدة وخطط تاني."
+            )));
+        }
         let id = before.observation_id;
         let started_at = Instant::now();
         let reviewed = matches!(

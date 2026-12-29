@@ -1,6 +1,6 @@
 //! The only writer of session state. Slow work is polled alongside input and
 //! HUD events. A second operation cannot start until the first one has drained.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
@@ -131,8 +131,6 @@ pub(super) struct Owner {
     has_partial: bool,
     review_observation: Option<u64>,
     instant_turn: bool,
-    /// App/window whose saved memory is currently loaded (app_memory).
-    current_app_key: Option<String>,
     /// The instant command was typed locally by the owner, not heard
     /// through speech recognition. Only typed instant URLs may skip
     /// review (see `gate::instant_url_downgrade`).
@@ -143,9 +141,13 @@ pub(super) struct Owner {
     /// Aly muted the mic: nothing may silently turn it back on
     /// (2026-12-21 review: mute -> typed command -> mic live again).
     mic_muted: bool,
-    /// Last browser Aly named, so "افتح يوتيوب في التاب الخالي" goes
-    /// to that browser, never the OS default (Edge).
-    last_browser: Option<String>,
+    /// Persistent task state outside the model (NOCA pattern):
+    /// last app/window/workbook/browser/command/step+result.
+    task_state: task_state::TaskState,
+    /// observation_id -> foreground window id it was taken on, so a
+    /// Key/Text step planned on an older frame may proceed ONLY on
+    /// the same window (PR #2 typing bypass, scoped).
+    observation_windows: HashMap<u64, (String, String, u64)>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
 }
 
@@ -190,13 +192,13 @@ impl Owner {
             has_partial: false,
             review_observation: None,
             instant_turn: false,
-            current_app_key: None,
             instant_owner_typed: false,
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,
             mic_muted: false,
-            last_browser: None,
+            task_state: task_state::TaskState::load(),
+            observation_windows: HashMap::new(),
             playback: None,
         }
     }
@@ -332,6 +334,27 @@ impl Owner {
                         self.last = work.last;
                         self.capture_request = work.capture_request;
                         self.status.observation_id = self.last.as_ref().map(|o| o.observation_id);
+                        // Every fresh capture folds into task state —
+                        // including windows Aly opened himself — so
+                        // the next command builds on reality, not on
+                        // the previous frame.
+                        if let Some(observation) = &self.last {
+                            self.task_state
+                                .observe(observation.active_window.as_ref(), observation.observation_id);
+                            if let Some(window) = &observation.active_window {
+                                if self.observation_windows.len() > 64 {
+                                    self.observation_windows.clear();
+                                }
+                                self.observation_windows.insert(
+                                    observation.observation_id,
+                                    (
+                                        window.id.clone(),
+                                        window.title.clone(),
+                                        self.status.generation_id,
+                                    ),
+                                );
+                            }
+                        }
                         match (work.marker, completion) {
                             (Some(marker), Completion::Submitted(reply, Ok(receipt))) => {
                                 self.annotate(reply, vec![marker], Some(receipt));
@@ -715,7 +738,31 @@ impl Owner {
     async fn complete(&mut self, completion: Completion) {
         match completion {
             Completion::Prompt(reply, result) => {
-                if let Ok(BrainInput::Text(text)) = &result {
+                // prepare_brain captured a FRESH frame before this
+                // point and job completion folded it into task state;
+                // only now build the model's context, from reality —
+                // never from the stale pre-command window (that is
+                // how "مش شايف المفتوح" happened).
+                let original = match &result {
+                    Ok(BrainInput::Text(text)) => Some(text.clone()),
+                    _ => None,
+                };
+                let result = result.map(|input| match input {
+                    BrainInput::Text(text) => {
+                        if !self.desktop.capabilities().capture {
+                            return BrainInput::Text(text);
+                        }
+                        let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
+                        super::app_memory::record(active, &format!("طلب علي: {text}"));
+                        let recall = super::app_memory::recall(active).unwrap_or_default();
+                        BrainInput::Text(format!(
+                            "{}{recall}{text}",
+                            self.task_state.context_block()
+                        ))
+                    }
+                    other => other,
+                });
+                if let Some(text) = &original {
                     let caps = self.desktop.capabilities();
                     let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
                     if caps.capture
@@ -843,9 +890,30 @@ impl Owner {
         let cancels_reviewed = matches!(update, Update::Cancelled(_))
             && self.active_command.as_ref() == Some(&envelope.command_id)
             && envelope.observation_id == self.review_observation;
+        // Observation-bound actions (NOCA control 2): a step planned
+        // on an older frame is stale — EXCEPT deterministic
+        // Key/Text/Wait steps in the same command whose planned
+        // window is still the foreground window (PR #2 bypass,
+        // scoped to same window; coordinate actions stay strict).
+        let same_window_typing = status.observation_id.is_some()
+            && matches!(
+                update,
+                Update::Ready(Action::Key { .. } | Action::Text(_) | Action::Wait(_))
+            )
+            && envelope.observation_id.is_some_and(|planned| {
+                let planned_window = self.observation_windows.get(&planned);
+                let current_window = status
+                    .observation_id
+                    .and_then(|current| self.observation_windows.get(&current));
+                planned_window.is_some()
+                    && planned_window == current_window
+                    && planned_window
+                        .is_some_and(|(_, _, generation)| *generation == envelope.generation_id)
+            });
         if envelope.observation_id.is_some()
             && envelope.observation_id != status.observation_id
             && !cancels_reviewed
+            && !same_window_typing
         {
             return Some(Ok(self.nack("Stale observation")));
         }
@@ -1083,10 +1151,10 @@ impl Owner {
                 }
                 ActionFeedback::attach(&mut work, cues.clone());
                 if instant {
-                    let result = instant::execute(&mut work, update).await?;
-                    // The foreground and scroll position may have changed.
-                    work.last = None;
-                    return Ok(result);
+                    // Instant paths fresh-capture before and verify
+                    // after; work.last is that verified frame and
+                    // feeds task state — never discard it as stale.
+                    return instant::execute(&mut work, update).await;
                 }
                 let feedback = reply.command_id.is_some()
                     && !matches!(update, Update::Ready(Action::Inspect { .. }));

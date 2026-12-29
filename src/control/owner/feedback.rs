@@ -301,6 +301,14 @@ impl DesktopBackend for ActionFeedback {
         self.desktop.activate_spreadsheet()
     }
 
+    fn activate_browser(&self, name: Option<&str>) -> bool {
+        self.desktop.activate_browser(name)
+    }
+
+    fn active_window(&self) -> Option<crate::desktop::WindowInfo> {
+        self.desktop.active_window()
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.desktop.capabilities()
     }

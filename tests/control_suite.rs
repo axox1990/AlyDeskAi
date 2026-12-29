@@ -1191,7 +1191,7 @@ async fn new_command_fences_old_brain_and_tool_result_returns_to_active_stream()
     assert!(matches!(io.brain_inputs.lock().unwrap().as_slice(),
         [BrainInput::Text(a), BrainInput::Observation { .. }, BrainInput::Text(b),
          BrainInput::Observation { observation, scene_revision }]
-        if a == "first" && b == "second" && Some(observation.observation_id) == current.observation_id
+        if a.ends_with("first") && b.ends_with("second") && Some(observation.observation_id) == current.observation_id
         && *scene_revision == current.scene_revision));
     let (ctx, events) = io.brains.lock().unwrap()[1].clone();
     events
@@ -1262,7 +1262,7 @@ async fn final_speech_starts_brain_and_review_returns_only_the_confirmed_tool_re
     mic.unbounded_send(vec![3]).unwrap();
     until_inputs(&io, 2).await;
     assert!(
-        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text == "draft")
+        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text.ends_with("draft"))
     );
     assert_eq!(io.brains.lock().unwrap().len(), 1);
     let (_, events) = io.brains.lock().unwrap()[0].clone();
@@ -1317,7 +1317,9 @@ async fn duplex_speech_forwards_pcm_and_barge_in_flushes_playback() {
     mic.unbounded_send(vec![2]).unwrap();
     mic.unbounded_send(vec![3]).unwrap();
     until_inputs(&io, 5).await;
-    assert!(matches!(&io.brain_inputs.lock().unwrap()[3], BrainInput::Text(s) if s == "draft"));
+    assert!(
+        matches!(&io.brain_inputs.lock().unwrap()[3], BrainInput::Text(s) if s.ends_with("draft"))
+    );
     control.stop().await.unwrap();
     assert!(
         io.speech_tokens
@@ -3171,7 +3173,7 @@ async fn simultaneous_finished_and_speech_keep_the_recognizer_and_start_a_new_tu
         ));
         let prompt = &history[history.len() - 2];
         if final_text {
-            assert!(matches!(prompt, BrainInput::Text(text) if text == "draft"));
+            assert!(matches!(prompt, BrainInput::Text(text) if text.ends_with("draft")));
         } else {
             assert!(matches!(prompt, BrainInput::Audio(pcm) if pcm == &voiced_onset()));
         }
@@ -3446,7 +3448,7 @@ async fn next_tab_uses_the_live_foreground_on_first_command_and_after_focus_chan
     control.command("next tab".into()).await.unwrap();
     until_inputs(&io, 2).await;
     assert!(
-        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text == "next tab")
+        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text.ends_with("next tab"))
     );
     assert_eq!(io.applied.lock().unwrap().len(), 1);
 
@@ -3469,13 +3471,25 @@ async fn instant_commands_use_the_desktop_and_leave_brain_for_other_prompts() {
     assert_eq!(io.microphones.lock().unwrap().len(), 1);
     assert!(matches!(io.applied.lock().unwrap().as_slice(),
         [(_, Primitive::Scroll { target, delta: -5 })] if *target == NormPoint { x: 0.5, y: 0.5 }));
-    // Instant commands get no filler ack note (2026-12-21): the
-    // result/state change is the acknowledgement.
-    for expected in [SessionState::Running, SessionState::Listening] {
-        assert!(
-            matches!(timeout(Duration::from_secs(2), events.recv()).await.unwrap(), Ok(SessionEvent::State(state)) if state == expected)
-        );
-    }
+    // Instant commands get no filler ack note (2026-12-21), but
+    // they DO report verified evidence (2026-12-30: no "done"
+    // without proof).
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap(),
+        Ok(SessionEvent::State(SessionState::Running))
+    ));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
+        Ok(SessionEvent::Note(note)) if note.starts_with("✅")
+    ));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap(),
+        Ok(SessionEvent::State(SessionState::Listening))
+    ));
     assert!(
         io.scenes
             .lock()
@@ -3529,7 +3543,7 @@ async fn instant_commands_use_the_desktop_and_leave_brain_for_other_prompts() {
     control.command(prompt.into()).await.unwrap();
     until_inputs(&io, 2).await;
     assert!(
-        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text == prompt)
+        matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text.ends_with(&prompt))
     );
 }
 
@@ -4276,7 +4290,9 @@ async fn instant_tab_switch_invalidates_stale_pre_tab_observation() {
     .await
     .unwrap();
     control.command("next tab".into()).await.unwrap();
-    assert_eq!(control.status().await.unwrap().observation_id, None);
+    // Verified post-tab frame is retained as task state; the
+    // pre-tab observation is still stale for new commands.
+    assert!(control.status().await.unwrap().observation_id.is_some());
     let mut next = envelope(&control.status().await.unwrap());
     next.observation_id = Some(1);
     assert!(matches!(
@@ -4553,7 +4569,7 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
 
     let err = control.command("next tab".into()).await.unwrap_err();
     assert!(
-        matches!(err, ControlError::InvalidRequest(reason) if reason == "Focused window is no longer a browser")
+        matches!(err, ControlError::InvalidRequest(reason) if reason.contains("ما بقتش متصفح"))
     );
     assert!(io.applied.lock().unwrap().is_empty());
     assert!(desktop.observes.load(Ordering::Relaxed) >= 2);
@@ -4561,7 +4577,7 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
     desktop.observes.store(0, Ordering::Relaxed);
     let err = control.command("select all".into()).await.unwrap_err();
     assert!(
-        matches!(err, ControlError::InvalidRequest(reason) if reason == "Focused window is no longer a browser")
+        matches!(err, ControlError::InvalidRequest(reason) if reason.contains("ما بقتش متصفح"))
     );
     assert!(io.applied.lock().unwrap().is_empty());
     assert!(io.brains.lock().unwrap().is_empty());
@@ -4715,7 +4731,9 @@ async fn browser_shortcuts_use_platform_chords_locally_only_when_driveable() {
     io.capture_only.store(true, Ordering::Relaxed);
     control.command("reload".into()).await.unwrap();
     until_inputs(&io, 2).await;
-    assert!(matches!(&io.brain_inputs.lock().unwrap()[0],BrainInput::Text(text) if text=="reload"));
+    assert!(
+        matches!(&io.brain_inputs.lock().unwrap()[0],BrainInput::Text(text) if text.ends_with("reload"))
+    );
     assert!(io.applied.lock().unwrap().is_empty());
 }
 
@@ -4749,7 +4767,7 @@ async fn windows_browser_classes_require_a_browser_title_for_local_shortcuts() {
             until_inputs(&io, 2).await;
             assert!(io.applied.lock().unwrap().is_empty());
             assert!(
-                matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text == "next tab")
+                matches!(&io.brain_inputs.lock().unwrap()[0], BrainInput::Text(text) if text.ends_with("next tab"))
             );
         }
     }

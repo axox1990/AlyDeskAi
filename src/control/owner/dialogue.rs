@@ -353,18 +353,20 @@ impl Owner {
                 ]
                 .contains(&target.as_str())
             {
-                self.last_browser = Some(target.clone());
+                self.task_state.last_browser = Some(target.clone());
+                self.task_state.save();
             }
             if intent == "open_site"
                 && !target.contains('\t')
-                && let Some(browser) = self.last_browser.clone()
+                && let Some(browser) = self.task_state.last_browser.clone()
             {
                 *target = format!("{browser}\t{target}");
             }
             if intent == "open_site"
                 && let Some((browser, _)) = target.split_once('\t')
             {
-                self.last_browser = Some(browser.to_owned());
+                self.task_state.last_browser = Some(browser.to_owned());
+                self.task_state.save();
             }
         }
         let error = if matches!(self.status.state, Terminated | Paused | Reviewing) {
@@ -400,25 +402,12 @@ impl Owner {
         } else {
             "🎙 سمعتك، بشتغل…"
         };
-        // Per-application memory (Aly 2026-12-20): park the previous
-        // app's context, load this app's saved memory when Aly returns
-        // to it, and record the command under the app in front.
-        let active_window = self.last.as_ref().and_then(|o| o.active_window.clone());
-        let app_key = super::super::app_memory::key_for(active_window.as_ref()).map(|(key, _)| key);
-        let switched = app_key.is_some() && app_key != self.current_app_key;
-        if app_key.is_some() {
-            self.current_app_key = app_key;
-        }
-        super::super::app_memory::record(active_window.as_ref(), &format!("طلب علي: {text}"));
+        // Task state (NOCA): record the command now; the fresh
+        // capture in prepare_brain + context injection at
+        // Completion::Prompt use the REAL foreground window, never
+        // the stale pre-command frame.
+        self.task_state.record_command(&text);
         let Some(update) = instant else {
-            let text = if switched {
-                match super::super::app_memory::recall(active_window.as_ref()) {
-                    Some(memory) => format!("{memory}{text}"),
-                    None => text,
-                }
-            } else {
-                text
-            };
             self.prepare_brain(BrainInput::Text(text), reply, ack);
             return;
         };
@@ -606,6 +595,29 @@ impl Owner {
     ) {
         if let Ok(ResultMsg::Executed { timings, .. }) = &mut result {
             timings.queued = reply.queued;
+        }
+        // Record step+confirmed result in task state; show Aly the
+        // evidence for instant commands instead of silent success.
+        {
+            let (step, outcome) = match &result {
+                Ok(ResultMsg::Verified(evidence)) => match &evidence.verdict {
+                    crate::models::Verdict::Confirmed { reason } => ("خطوة مؤكدة", reason.clone()),
+                    crate::models::Verdict::Contradicted { reason }
+                    | crate::models::Verdict::Uncertain { reason } => {
+                        ("خطوة غير مؤكدة", reason.clone())
+                    }
+                },
+                Ok(ResultMsg::Failed(reason)) => ("خطوة فشلت", reason.clone()),
+                Ok(ResultMsg::Nack { reason, .. }) => ("خطوة مرفوضة", reason.clone()),
+                Ok(ResultMsg::Executed { .. }) => ("خطوة اتنفذت", "من غير دليل بصري".into()),
+                Err(error) => ("خطوة فشلت", error.to_string()),
+            };
+            self.task_state.record_step(step, &outcome);
+            if self.instant_turn {
+                let _ = self
+                    .events
+                    .send(SessionEvent::Note(format!("✅ {outcome}")));
+            }
         }
         self.renew_dialogue_deadline();
         if let (Some(command_id), Some(brain)) = (reply.command_id, &mut self.dialogue)

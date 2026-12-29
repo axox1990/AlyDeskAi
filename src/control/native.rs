@@ -182,6 +182,8 @@ fn launcher(intent: &str, target: &str, owner_approved: bool) -> Result<Command,
             command = Command::new("explorer.exe");
             command.arg(target);
         }
+        // CREATE_NO_WINDOW: helper consoles must not flash (PR #2).
+        command.creation_flags(0x0800_0000);
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     return Err(DesktopError::Unavailable(format!("Unsupported intent: {intent}")).into());

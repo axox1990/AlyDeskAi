@@ -16,6 +16,7 @@ mod instant;
 mod motion;
 mod native;
 mod owner;
+mod task_state;
 mod work;
 
 use crate::audio::{AudioBackend, AudioError};

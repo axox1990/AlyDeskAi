@@ -202,7 +202,7 @@ async fn partials_only_replace_listening_text_and_only_the_final_reaches_the_bra
     assert_eq!(hud.partials(), ["scroll down", "", "open in", ""]);
     let inputs = hud.io.brain_inputs.lock().unwrap();
     assert!(
-        matches!(inputs.as_slice(), [BrainInput::Text(text), BrainInput::Observation {..}] if text == "open inbox")
+        matches!(inputs.as_slice(), [BrainInput::Text(text), BrainInput::Observation {..}] if text.ends_with("open inbox"))
     );
 }
 
@@ -225,7 +225,8 @@ async fn instant_browser_chord_is_acknowledged_once_and_the_command_retires() {
             chord: vec!["Ctrl".into(), "Tab".into()]
         }]
     );
-    assert_eq!(desktop.observations().len(), 2);
+    // Fresh capture before + verify capture after (2026-12-30).
+    assert_eq!(desktop.observations().len(), 3);
     assert!(hud.io.brains.lock().unwrap().is_empty());
     assert!(hud.last().1.command.is_none());
     let cues = hud.cues.lock().unwrap();

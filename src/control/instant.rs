@@ -1,9 +1,48 @@
 //! Recognizes exact local commands and hands their updates to the control gate.
 use url::Url;
 
-use super::{Action, ControlError, NormPoint, ResultMsg, Target, Update, native, work};
-use crate::desktop::{Primitive, Receipt, WindowInfo};
+use super::{
+    Action, ControlError, Evidence, NormPoint, ResultMsg, Target, Update, native, task_state, work,
+};
+use crate::desktop::{Observation, Primitive, WindowInfo};
+use crate::models::Verdict;
 use tokio::time::Instant;
+
+/// No "done" without evidence (NOCA control 5): instant paths return
+/// Verified with the fresh foreground title as proof, or Failed.
+fn verified(observation: &Observation, started_at: Instant, reason: String) -> ResultMsg {
+    ResultMsg::Verified(Evidence {
+        observation_id: observation.observation_id,
+        verdict: Verdict::Confirmed { reason },
+        elapsed: started_at.elapsed(),
+    })
+}
+
+fn title_of(observation: &Observation) -> String {
+    observation
+        .active_window
+        .as_ref()
+        .map(|w| w.title.clone())
+        .unwrap_or_default()
+}
+
+/// Poll fresh captures until `matches` holds for the foreground
+/// window or the budget runs out; returns the last capture either way.
+async fn poll_foreground(
+    work: &mut work::Work,
+    budget_ms: u64,
+    matches: impl Fn(&Observation) -> bool,
+) -> Result<Observation, ControlError> {
+    let mut waited = 0;
+    loop {
+        let observation = work.capture(work.capture_request.clone()).await?;
+        if matches(&observation) || waited >= budget_ms {
+            return Ok(observation);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        waited += 400;
+    }
+}
 
 /// Only called by the owner after normal submission and any required review.
 /// These targets are already known. Neither grounding nor model verification is needed.
@@ -11,24 +50,39 @@ pub(super) async fn execute(
     work: &mut work::Work,
     update: Update,
 ) -> Result<ResultMsg, ControlError> {
-    let receipt = match update {
+    match update {
         Update::Ready(Action::Scroll {
             target: Target::Point(target),
             delta,
         }) => {
-            let before = work.before().await?;
+            // Fresh observation bound to this action, never a stale frame.
+            let before = work.capture(work.capture_request.clone()).await?;
+            let started_at = Instant::now();
             work.apply(before.observation_id, Primitive::Scroll { target, delta })
-                .await?
+                .await?;
+            let after = work.capture(work.capture_request.clone()).await?;
+            Ok(verified(
+                &after,
+                started_at,
+                format!("تم التمرير في «{}»", title_of(&after)),
+            ))
         }
         Update::Ready(Action::Key { chord }) => {
             let before = work.capture(work.capture_request.clone()).await?;
             if !is_browser(before.active_window.as_ref()) {
                 return Ok(ResultMsg::Failed(
-                    "Focused window is no longer a browser".into(),
+                    "النافذة اللي قدامك ما بقتش متصفح، ما نفذتش حاجة.".into(),
                 ));
             }
+            let started_at = Instant::now();
             work.apply(before.observation_id, Primitive::Key { chord })
-                .await?
+                .await?;
+            let after = work.capture(work.capture_request.clone()).await?;
+            Ok(verified(
+                &after,
+                started_at,
+                format!("اتنفذ في «{}»", title_of(&after)),
+            ))
         }
         Update::SemanticAction { intent, target, .. } if intent == "write_cell" => {
             // Deterministic spreadsheet write (Aly live test 2026-12-20:
@@ -63,14 +117,30 @@ pub(super) async fn execute(
                 )
                 .await?;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let started_at = Instant::now();
             let _ = work.apply(id, Primitive::Text(value.to_owned())).await?;
-            work.apply(
-                id,
-                Primitive::Key {
-                    chord: vec!["Enter".into()],
-                },
-            )
-            .await?
+            let _ = work
+                .apply(
+                    id,
+                    Primitive::Key {
+                        chord: vec!["Enter".into()],
+                    },
+                )
+                .await?;
+            // Verify-after-action: fresh capture must still show the
+            // same spreadsheet window, else say so instead of "done".
+            let after = work.capture(work.capture_request.clone()).await?;
+            if !is_spreadsheet(after.active_window.as_ref()) {
+                return Ok(ResultMsg::Failed(format!(
+                    "كتبت بس النافذة اتغيرت لـ«{}»، اتأكد بنفسك من الخلية {cell}.",
+                    title_of(&after)
+                )));
+            }
+            Ok(verified(
+                &after,
+                started_at,
+                format!("اتكتب «{value}» في الخلية {cell} في «{}»", title_of(&after)),
+            ))
         }
         Update::SemanticAction { intent, target, .. } if intent == "cash_table" => {
             // Deterministic formatted cash-register table (Aly
@@ -158,97 +228,223 @@ pub(super) async fn execute(
             // Land on the first data cell, ready for entry, and verify
             // with a fresh capture before reporting done.
             goto!("A3");
-            work.capture(work.capture_request.clone()).await?;
-            Receipt {
-                observation_id: id,
-                started_at: Instant::now(),
-                completed_at: Instant::now(),
+            let after = work.capture(work.capture_request.clone()).await?;
+            if !is_spreadsheet(after.active_window.as_ref()) {
+                return Ok(ResultMsg::Failed(format!(
+                    "عملت خطوات الجدول بس النافذة اتغيرت لـ«{}»، اتأكد بنفسك.",
+                    title_of(&after)
+                )));
             }
+            Ok(verified(
+                &after,
+                Instant::now(),
+                format!("اتعمل جدول حركات الصندوق في «{}»", title_of(&after)),
+            ))
+        }
+        Update::SemanticAction { intent, .. } if intent == "new_workbook" => {
+            // Contextual (Aly 2026-12-30): "افتح Word New Workbook"
+            // while Excel is current means a new workbook INSIDE
+            // Excel (Ctrl+N), never Microsoft Word.
+            let started_at = Instant::now();
+            let before = match ensure_spreadsheet(work).await? {
+                Some(before) => before,
+                None => {
+                    // No Excel window: launch Excel, wait for it to be
+                    // foreground, then Ctrl+N there.
+                    work.wait(native::launch(
+                        "launch_app",
+                        "Microsoft Excel",
+                        work.owner_approved,
+                    ))
+                    .await?;
+                    let opened =
+                        poll_foreground(work, 6000, |o| is_spreadsheet(o.active_window.as_ref()))
+                            .await?;
+                    if !is_spreadsheet(opened.active_window.as_ref()) {
+                        return Ok(ResultMsg::Failed(format!(
+                            "فتحت Excel بس ما ظهرش قدامي (اللي قدامي «{}»)، ما عملتش مصنف.",
+                            title_of(&opened)
+                        )));
+                    }
+                    opened
+                }
+            };
+            let id = before.observation_id;
+            let title_before = title_of(&before);
+            let _ = work
+                .apply(
+                    id,
+                    Primitive::Key {
+                        chord: vec!["Ctrl".into(), "n".into()],
+                    },
+                )
+                .await?;
+            let after = poll_foreground(work, 3000, |o| {
+                is_spreadsheet(o.active_window.as_ref()) && title_of(o) != title_before
+            })
+            .await?;
+            if !is_spreadsheet(after.active_window.as_ref()) {
+                return Ok(ResultMsg::Failed(format!(
+                    "دوست Ctrl+N بس النافذة بقت «{}»، ما أقدرش أقول المصنف اتعمل.",
+                    title_of(&after)
+                )));
+            }
+            Ok(verified(
+                &after,
+                started_at,
+                format!("اتفتح مصنف جديد جوه Excel: «{}»", title_of(&after)),
+            ))
         }
         Update::SemanticAction { intent, target, .. }
             if intent == "launch_app" || intent == "open_url_in_app" =>
         {
-            let before = work.before().await?;
+            let _before = work.capture(work.capture_request.clone()).await?;
             let started_at = Instant::now();
             work.wait(native::launch(&intent, &target, work.owner_approved))
                 .await?;
-            Receipt {
-                observation_id: before.observation_id,
-                started_at,
-                completed_at: Instant::now(),
+            // Verify-after-action: the named app must actually be
+            // foreground; a launcher exit code alone is not proof.
+            let app_name = target
+                .split('\t')
+                .next()
+                .unwrap_or(&target)
+                .to_ascii_lowercase();
+            let after = poll_foreground(work, 6000, |o| {
+                let title = title_of(o).to_ascii_lowercase();
+                let app = o
+                    .active_window
+                    .as_ref()
+                    .and_then(|w| w.app.clone())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                title.contains(&app_name)
+                    || app.contains(&app_name)
+                    || (app_name.contains("excel") && is_spreadsheet(o.active_window.as_ref()))
+                    || task_state::browser_of(o.active_window.as_ref())
+                        .is_some_and(|b| b.eq_ignore_ascii_case(&app_name))
+            })
+            .await?;
+            let title = title_of(&after);
+            let matched = title.to_ascii_lowercase().contains(&app_name)
+                || (app_name.contains("excel") && is_spreadsheet(after.active_window.as_ref()))
+                || task_state::browser_of(after.active_window.as_ref())
+                    .is_some_and(|b| b.eq_ignore_ascii_case(&app_name));
+            if !matched {
+                return Ok(ResultMsg::Failed(format!(
+                    "طلبت فتح {target} بس اللي قدامي دلوقتي «{title}»، ما أقدرش أقول إنه فتح."
+                )));
             }
+            Ok(verified(
+                &after,
+                started_at,
+                format!("فتح {target}: «{title}»"),
+            ))
         }
         Update::SemanticAction { intent, target, .. } if intent == "open_site" => {
-            // "افتح يوتيوب في التاب الخالي/اللي قدامي" (Aly 2026-12-21):
-            // navigate the browser already in front of him via its
-            // address bar. Never hand the URL to the OS default
-            // browser — that is how YouTube landed in Edge while Brave
-            // was open. target = "BrowserName\turl" or just "url".
+            // Strict browser routing (Aly 2026-12-21 + 2026-12-30):
+            // a named/last-known browser ONLY. Never the OS default,
+            // never the first browser window EnumWindows happens to
+            // return. target = "BrowserName\turl" or just "url" (then
+            // only the browser already foreground may take it).
             let (browser, url) = match target.split_once('\t') {
                 Some((b, u)) => (Some(b.to_owned()), u.to_owned()),
                 None => (None, target.clone()),
             };
+            let started_at = Instant::now();
             let before = work.capture(work.capture_request.clone()).await?;
-            let id = before.observation_id;
-            let in_browser = is_browser(before.active_window.as_ref())
-                && browser.as_deref().is_none_or(|b| {
-                    before.active_window.as_ref().is_some_and(|w| {
-                        w.title
-                            .to_ascii_lowercase()
-                            .contains(&b.to_ascii_lowercase())
-                    })
-                });
-            if !in_browser && !work.desktop.activate_browser(browser.as_deref()) {
-                // No such browser window: launch it (named) with the
-                // URL, or fail plainly instead of opening Edge.
-                let Some(name) = browser else {
+            let foreground_browser = task_state::browser_of(before.active_window.as_ref());
+            let wanted = match (&browser, foreground_browser) {
+                (Some(name), _) => name.clone(),
+                (None, Some(name)) => name.to_owned(),
+                (None, None) => {
                     return Ok(ResultMsg::Failed(
-                        "ما لقيتش متصفح مفتوح أفتح فيه الموقع. افتح المتصفح وكرر الأمر.".into(),
+                        "ما فيش متصفح قدامك ولا متصفح أخير معروف، ما فتحتش الموقع في متصفح تاني. افتح Brave وكرر الأمر.".into(),
                     ));
-                };
-                let started_at = Instant::now();
-                work.wait(native::launch(
-                    "open_url_in_app",
-                    &format!("{name}\t{url}"),
-                    work.owner_approved,
-                ))
-                .await?;
-                return Ok(work::executed(
-                    Receipt {
-                        observation_id: id,
+                }
+            };
+            if foreground_browser != Some(wanted.as_str()) {
+                if !work.desktop.activate_browser(Some(&wanted)) {
+                    // No window of THAT browser: launch it with the URL.
+                    work.wait(native::launch(
+                        "open_url_in_app",
+                        &format!("{wanted}\t{url}"),
+                        work.owner_approved,
+                    ))
+                    .await?;
+                    let after = poll_foreground(work, 6000, |o| {
+                        task_state::browser_of(o.active_window.as_ref()) == Some(wanted.as_str())
+                    })
+                    .await?;
+                    if task_state::browser_of(after.active_window.as_ref()) != Some(wanted.as_str())
+                    {
+                        return Ok(ResultMsg::Failed(format!(
+                            "طلبت {wanted} بس اللي قدامي «{}»، ما أقدرش أقول الموقع فتح فيه.",
+                            title_of(&after)
+                        )));
+                    }
+                    return Ok(verified(
+                        &after,
                         started_at,
-                        completed_at: Instant::now(),
-                    },
-                    None,
-                ));
+                        format!("اتفتح {url} في {wanted}: «{}»", title_of(&after)),
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            // Re-capture after activation: actions bind to THIS
+            // observation/window, and we re-check it is still the
+            // wanted browser before typing into its address bar.
+            let bound = work.capture(work.capture_request.clone()).await?;
+            if task_state::browser_of(bound.active_window.as_ref()) != Some(wanted.as_str()) {
+                return Ok(ResultMsg::Failed(format!(
+                    "النافذة اتغيرت لـ«{}» قبل ما أكتب، ما فتحتش الموقع في متصفح غلط.",
+                    title_of(&bound)
+                )));
+            }
+            let id = bound.observation_id;
             let key = |chord: &[&str]| Primitive::Key {
                 chord: chord.iter().map(|k| (*k).to_owned()).collect(),
             };
             let _ = work.apply(id, key(&["Ctrl", "l"])).await?;
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let _ = work.apply(id, Primitive::Text(url)).await?;
-            work.apply(id, key(&["Enter"])).await?
+            let _ = work.apply(id, Primitive::Text(url.clone())).await?;
+            let _ = work.apply(id, key(&["Enter"])).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            let after = work.capture(work.capture_request.clone()).await?;
+            if task_state::browser_of(after.active_window.as_ref()) != Some(wanted.as_str()) {
+                return Ok(ResultMsg::Failed(format!(
+                    "كتبت الرابط بس النافذة بقت «{}»، اتأكد الموقع فتح فين.",
+                    title_of(&after)
+                )));
+            }
+            Ok(verified(
+                &after,
+                started_at,
+                format!("اتفتح {url} في {wanted}: «{}»", title_of(&after)),
+            ))
         }
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
-            let before = work.before().await?;
+            // Owner-typed exact URL only (gate-reviewed otherwise).
+            // Still fresh-capture before and verify after; the OS
+            // default browser is used ONLY because Aly typed the URL
+            // himself with no browser named.
+            let _before = work.capture(work.capture_request.clone()).await?;
             let started_at = Instant::now();
             work.wait(native::launch(&intent, &target, work.owner_approved))
                 .await?;
-            Receipt {
-                observation_id: before.observation_id,
+            let after = poll_foreground(work, 4000, |o| {
+                task_state::browser_of(o.active_window.as_ref()).is_some()
+            })
+            .await?;
+            Ok(verified(
+                &after,
                 started_at,
-                completed_at: Instant::now(),
-            }
+                format!("اتفتح {target}: «{}»", title_of(&after)),
+            ))
         }
-        _ => {
-            return Err(ControlError::InvalidRequest(
-                "Unsupported local command".into(),
-            ));
-        }
-    };
-    Ok(work::executed(receipt, None))
+        _ => Err(ControlError::InvalidRequest(
+            "Unsupported local command".into(),
+        )),
+    }
 }
 
 /// Spreadsheet must be foreground before keyboard execution. If the
@@ -274,8 +470,35 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     if text.is_empty() {
         return None;
     }
+    // Compound commands go to the model whole (PR #2 direction,
+    // narrowed): only explicit sequencing connectors block the
+    // instant path — a bare comma or «و» inside a value must not
+    // reject a valid single command (write_cell runs first anyway).
+    let lower_all = text.to_ascii_lowercase();
+    let compound = [
+        " وبعدين",
+        "بعد كده",
+        " ثم ",
+        "بعدها ",
+        " واكتب",
+        " وافتح",
+        " واعمل",
+        " واحفظ",
+        " وروح",
+        " وشغل",
+        " وأغلق",
+        " واغلق",
+    ]
+    .iter()
+    .any(|connector| lower_all.contains(connector));
+    if let Some(update) = parse_new_workbook(text) {
+        return Some(update);
+    }
     if let Some(update) = parse_write_cell(text) {
         return Some(update);
+    }
+    if compound {
+        return None;
     }
     if let Some(update) = parse_cash_table(text) {
         return Some(update);
@@ -563,6 +786,38 @@ fn find_named<'a>(flat: &str, table: &'a [(&[&str], &str)]) -> Option<&'a str> {
     })
 }
 
+/// «افتح new workbook» / «افتح Word New Workbook» / «اعمل مصنف جديد»:
+/// a new workbook inside Excel. The word "Word" here is part of
+/// "workbook" as Aly says it — it must never launch Microsoft Word
+/// (Aly 2026-12-30). Plain «افتح Word» still opens Word via parse_open.
+fn parse_new_workbook(text: &str) -> Option<Update> {
+    let flat = text
+        .trim()
+        .trim_end_matches(['.', '!', '؟', '?'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.chars().count() > 60 {
+        return None;
+    }
+    let lower = flat.to_ascii_lowercase();
+    let mentions_workbook =
+        lower.contains("workbook") || flat.contains("مصنف") || lower.contains("work book");
+    if !mentions_workbook {
+        return None;
+    }
+    let wants_new = lower.contains("new")
+        || flat.contains("جديد")
+        || ["افتح", "اعمل", "انشئ", "أنشئ", "open", "create"]
+            .iter()
+            .any(|verb| lower.contains(verb) || flat.contains(verb));
+    wants_new.then(|| Update::SemanticAction {
+        intent: "new_workbook".into(),
+        target: String::new(),
+        expected_effect: "Open a new workbook inside Excel".into(),
+    })
+}
+
 /// «افتح المتصفح Brave» / «افتح إكسل» / «افتح موقع يوتيوب في التاب
 /// الخالي» — deterministic, no model, no default-browser detour.
 /// Simple opens were the slowest, wrongest path in the 2026-12-21
@@ -639,19 +894,7 @@ fn parse_open(text: &str) -> Option<Update> {
 }
 
 fn is_spreadsheet(window: Option<&WindowInfo>) -> bool {
-    let Some(window) = window else { return false };
-    let app = window
-        .app
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let title = window.title.to_ascii_lowercase();
-    ["excel", "calc", "sheets", "numbers"]
-        .iter()
-        .any(|name| app.contains(name) || title.contains(name))
-        || [".xlsx", ".xlsm", ".xls", ".ods", ".csv"]
-            .iter()
-            .any(|ext| title.contains(ext))
+    task_state::is_spreadsheet_window(window)
 }
 
 fn open_url(target: &str) -> Option<Update> {
@@ -1010,6 +1253,30 @@ mod tests {
                 other => panic!("{text}: {other:?}"),
             }
         }
+        // Aly 2026-12-30: "Word New Workbook" inside Excel must not
+        // launch Microsoft Word; plain Word still does.
+        for text in [
+            "افتح new workbook",
+            "افتح Word New Workbook",
+            "اعمل مصنف جديد",
+            "open a new workbook",
+        ] {
+            assert!(
+                matches!(parse(text), Some(Update::SemanticAction { ref intent, .. }) if intent == "new_workbook"),
+                "{text}: {:?}",
+                parse(text)
+            );
+        }
+        assert!(
+            matches!(parse("افتح Word"), Some(Update::SemanticAction { ref intent, ref target, .. }) if intent == "launch_app" && target == "Microsoft Word")
+        );
+        // Compound commands go to the model whole; a comma inside a
+        // written value does not reject a single command.
+        assert_eq!(parse("افتح إكسل واكتب 999 في الخلية A1"), None);
+        assert_eq!(parse("اعمل جدول حركات الصندوق وبعدين احفظ الملف"), None);
+        assert!(
+            matches!(parse("اكتب أحمد، محمد في الخلية A1"), Some(Update::SemanticAction { ref intent, .. }) if intent == "write_cell")
+        );
         assert!(is_cancel("لا لا خلاص ما تحاولش"));
         assert!(is_cancel("وقف"));
         assert!(!is_cancel("افتح يوتيوب"));

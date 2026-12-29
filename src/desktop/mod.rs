@@ -120,6 +120,11 @@ pub trait DesktopBackend: Send + Sync {
     fn activate_browser(&self, _name: Option<&str>) -> bool {
         false
     }
+    /// Cheap foreground-window read (no screenshot), for
+    /// observation-bound checks before acting.
+    fn active_window(&self) -> Option<WindowInfo> {
+        None
+    }
     /// Name of the capture helper, when one is used, for diagnostics.
     fn capture_backend(&self) -> Option<&'static str> {
         None
