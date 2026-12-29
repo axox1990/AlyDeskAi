@@ -208,7 +208,7 @@ impl Work {
         // let the brain replan — never act blind on a window Aly
         // already left. Same window: typing steps stay valid.
         if let (Some(planned_window), Some(fresh_window)) =
-            (&before.active_window, &self.desktop.active_window())
+            (&before.active_window, &self.desktop.foreground_window())
             && planned_window.id != fresh_window.id
             && !matches!(update, Update::SemanticAction { .. })
         {

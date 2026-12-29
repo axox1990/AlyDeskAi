@@ -490,7 +490,7 @@ impl<D: Driver> DesktopBackend for D {
     fn activate_browser(&self, name: Option<&str>) -> bool {
         Driver::activate_browser(self, name)
     }
-    fn active_window(&self) -> Option<WindowInfo> {
+    fn foreground_window(&self) -> Option<WindowInfo> {
         Driver::active_window(self).ok().flatten()
     }
 }

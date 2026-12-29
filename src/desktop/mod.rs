@@ -122,7 +122,7 @@ pub trait DesktopBackend: Send + Sync {
     }
     /// Cheap foreground-window read (no screenshot), for
     /// observation-bound checks before acting.
-    fn active_window(&self) -> Option<WindowInfo> {
+    fn foreground_window(&self) -> Option<WindowInfo> {
         None
     }
     /// Name of the capture helper, when one is used, for diagnostics.

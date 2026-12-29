@@ -305,8 +305,8 @@ impl DesktopBackend for ActionFeedback {
         self.desktop.activate_browser(name)
     }
 
-    fn active_window(&self) -> Option<crate::desktop::WindowInfo> {
-        self.desktop.active_window()
+    fn foreground_window(&self) -> Option<crate::desktop::WindowInfo> {
+        self.desktop.foreground_window()
     }
 
     fn capabilities(&self) -> Capabilities {
