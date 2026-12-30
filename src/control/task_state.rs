@@ -25,6 +25,14 @@ pub(super) struct TaskState {
     /// an older version/window are stale (observation-bound).
     pub version: u64,
     pub updated_unix: u64,
+    /// Evidence before counter (Blood lesson): increments ONLY
+    /// when textual evidence (window/tab/workbook title) matches
+    /// the expected target. A step that merely "succeeded" does
+    /// not move this counter.
+    #[serde(default)]
+    pub verified_steps: u64,
+    #[serde(default)]
+    pub aborted_steps: u64,
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -202,6 +210,40 @@ impl TaskState {
         self.save();
     }
 
+    /// Record a step outcome gated on evidence. `evidence` is the
+    /// quoted title/tab/workbook actually observed; `expected` is
+    /// what it must contain (case-insensitive). Returns true only
+    /// when the verified counter moved.
+    pub(super) fn record_outcome(
+        &mut self,
+        step: &str,
+        evidence: Option<&str>,
+        expected: Option<&str>,
+    ) -> bool {
+        let matched = match (evidence, expected) {
+            (Some(ev), Some(exp)) => {
+                !ev.trim().is_empty() && ev.to_lowercase().contains(&exp.trim().to_lowercase())
+            }
+            (Some(ev), None) => !ev.trim().is_empty(),
+            _ => false,
+        };
+        if matched {
+            self.verified_steps += 1;
+            self.record_step(step, evidence.unwrap_or_default());
+        } else {
+            self.aborted_steps += 1;
+            self.record_step(
+                step,
+                &format!(
+                    "ABORT evidence={:?} expected={:?}",
+                    evidence.unwrap_or(""),
+                    expected.unwrap_or("")
+                ),
+            );
+        }
+        matched
+    }
+
     pub(super) fn record_step(&mut self, step: &str, result: &str) {
         self.last_step = Some(step.chars().take(240).collect());
         self.last_result = Some(result.chars().take(240).collect());
@@ -300,5 +342,25 @@ mod tests {
         let w = window("XLMAIN", "مصنف1 - إكسل");
         assert!(is_spreadsheet_window(Some(&w)));
         assert_eq!(workbook_of(Some(&w)).as_deref(), Some("مصنف1"));
+    }
+
+    #[test]
+    fn verified_counter_moves_only_with_matching_evidence() {
+        let mut state = TaskState::default();
+        // Success claim without evidence: counter must not move.
+        assert!(!state.record_outcome("step", None, None));
+        assert_eq!(state.verified_steps, 0);
+        assert_eq!(state.aborted_steps, 1);
+        // Evidence for the wrong window (Edge instead of Brave).
+        assert!(!state.record_outcome(
+            "open-site",
+            Some("YouTube - Microsoft Edge"),
+            Some("Brave")
+        ));
+        assert_eq!(state.verified_steps, 0);
+        // Matching tab evidence: counter moves exactly once.
+        assert!(state.record_outcome("open-site", Some("YouTube - Brave"), Some("brave")));
+        assert_eq!(state.verified_steps, 1);
+        assert!(state.last_result.as_deref().unwrap().contains("Brave"));
     }
 }

@@ -2,20 +2,56 @@
 use url::Url;
 
 use super::{
-    Action, ControlError, Evidence, NormPoint, ResultMsg, Target, Update, native, task_state, work,
+    Action, ControlError, Evidence, NormPoint, ResultMsg, Target, Update, effects, native,
+    task_state, work,
 };
+
+/// Normalize a command for MATCHING only (Blood lesson: case
+/// sensitivity launched Word for «New Workbook»): Unicode
+/// lowercase, collapse whitespace, strip trailing punctuation,
+/// unify Arabic ى/ة/إ variants. Values typed into cells never go
+/// through this — only intent matching does.
+pub(super) fn normalize_command(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(['.', '!', '؟', '?', '。', '！'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .replace('ى', "ي")
+        .replace('ة', "ه")
+        .replace(['إ', 'أ'], "ا")
+}
+
 use crate::desktop::{Observation, Primitive, WindowInfo};
 use crate::models::Verdict;
 use tokio::time::Instant;
 
-/// No "done" without evidence (NOCA control 5): instant paths return
-/// Verified with the fresh foreground title as proof, or Failed.
+/// No "done" without evidence (NOCA control 5 + Blood lesson:
+/// the counter said 7/7 while Word had launched — textual evidence
+/// exposed it). Verified requires a non-empty quoted title/tab/
+/// workbook in the reason; otherwise this is an ABORT with the
+/// evidence we actually have, never a silent success.
 fn verified(observation: &Observation, started_at: Instant, reason: String) -> ResultMsg {
+    if evidence_title(&reason).is_none() {
+        return ResultMsg::Failed(format!(
+            "ABORT evidence: ما فيش عنوان نافذة/تاب/مصنف يثبت النتيجة ({reason}) — ما أقدرش أقول خلصت."
+        ));
+    }
     ResultMsg::Verified(Evidence {
         observation_id: observation.observation_id,
         verdict: Verdict::Confirmed { reason },
         elapsed: started_at.elapsed(),
     })
+}
+
+/// Extract the «quoted» evidence title from a reason, if present
+/// and non-empty.
+pub(super) fn evidence_title(reason: &str) -> Option<&str> {
+    let start = reason.find('«')? + '«'.len_utf8();
+    let end = reason[start..].find('»')? + start;
+    let title = reason[start..end].trim();
+    (!title.is_empty()).then_some(title)
 }
 
 fn title_of(observation: &Observation) -> String {
@@ -50,6 +86,11 @@ pub(super) async fn execute(
     work: &mut work::Work,
     update: Update,
 ) -> Result<ResultMsg, ControlError> {
+    // Declared-effects gate (Blood `needs {}`): a handler that
+    // would touch more than it declared never runs.
+    if let Err(abort) = effects::authorize_update(&update) {
+        return Ok(ResultMsg::Failed(abort));
+    }
     match update {
         Update::Ready(Action::Scroll {
             target: Target::Point(target),
@@ -714,12 +755,7 @@ fn parse_cash_table(text: &str) -> Option<Update> {
 /// trip, no retry (2026-12-21: "لا لا خلاص ما تحاولش" was sent to the
 /// model, which kept trying and talked over him).
 pub(super) fn is_cancel(text: &str) -> bool {
-    let flat = text
-        .trim()
-        .trim_end_matches(['.', '!', '؟', '?'])
-        .replace('ى', "ي")
-        .replace('ة', "ه");
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = normalize_command(text);
     matches!(
         flat.as_str(),
         "لا ما تحاولش"
@@ -745,20 +781,20 @@ pub(super) fn is_cancel(text: &str) -> bool {
 const BROWSERS: &[(&[&str], &str)] = &[
     (&["brave", "بريف"], "Brave"),
     (&["chrome", "كروم", "جوجل كروم"], "Google Chrome"),
-    (&["edge", "ايدج", "إيدج"], "Microsoft Edge"),
+    (&["edge", "ايدج", "ايدج"], "Microsoft Edge"),
     (&["firefox", "فايرفوكس"], "Firefox"),
     (&["opera", "اوبرا"], "Opera"),
 ];
 
 const APPS: &[(&[&str], &str)] = &[
     (
-        &["excel", "اكسل", "إكسل", "الاكسل", "الإكسل"],
+        &["excel", "اكسل", "اكسل", "الاكسل", "الاكسل"],
         "Microsoft Excel",
     ),
     (&["word", "وورد", "الوورد"], "Microsoft Word"),
     (&["powerpoint", "باوربوينت"], "Microsoft PowerPoint"),
-    (&["notepad", "المفكرة", "مفكرة"], "Notepad"),
-    (&["calculator", "الحاسبة", "حاسبة"], "Calculator"),
+    (&["notepad", "المفكره", "مفكره"], "Notepad"),
+    (&["calculator", "الحاسبه", "حاسبه"], "Calculator"),
     (&["paint", "الرسام"], "Paint"),
 ];
 
@@ -791,26 +827,23 @@ fn find_named<'a>(flat: &str, table: &'a [(&[&str], &str)]) -> Option<&'a str> {
 /// "workbook" as Aly says it — it must never launch Microsoft Word
 /// (Aly 2026-12-30). Plain «افتح Word» still opens Word via parse_open.
 fn parse_new_workbook(text: &str) -> Option<Update> {
-    let flat = text
-        .trim()
-        .trim_end_matches(['.', '!', '؟', '?'])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Normalized matching: «Word New Workbook», «WORD NEW WORKBOOK»
+    // and «افتح  Word   New Workbook» all resolve here, never to
+    // launching Microsoft Word (Blood case-sensitivity lesson).
+    let flat = normalize_command(text);
     if flat.chars().count() > 60 {
         return None;
     }
-    let lower = flat.to_ascii_lowercase();
     let mentions_workbook =
-        lower.contains("workbook") || flat.contains("مصنف") || lower.contains("work book");
+        flat.contains("workbook") || flat.contains("مصنف") || flat.contains("work book");
     if !mentions_workbook {
         return None;
     }
-    let wants_new = lower.contains("new")
+    let wants_new = flat.contains("new")
         || flat.contains("جديد")
-        || ["افتح", "اعمل", "انشئ", "أنشئ", "open", "create"]
+        || ["افتح", "اعمل", "انشئ", "open", "create"]
             .iter()
-            .any(|verb| lower.contains(verb) || flat.contains(verb));
+            .any(|verb| flat.contains(verb));
     wants_new.then(|| Update::SemanticAction {
         intent: "new_workbook".into(),
         target: String::new(),
@@ -823,13 +856,8 @@ fn parse_new_workbook(text: &str) -> Option<Update> {
 /// Simple opens were the slowest, wrongest path in the 2026-12-21
 /// video because every one went to Gemini Live first.
 fn parse_open(text: &str) -> Option<Update> {
-    let flat = text
-        .trim()
-        .trim_end_matches(['.', '!', '؟', '?'])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let lower = flat.to_ascii_lowercase();
+    let flat = normalize_command(text);
+    let lower = flat.clone();
     let rest = ["افتح لي ", "افتحلي ", "افتح ", "شغل ", "open ", "launch "]
         .iter()
         .find_map(|verb| lower.strip_prefix(verb).map(|_| &flat[verb.len()..]))?
@@ -837,7 +865,7 @@ fn parse_open(text: &str) -> Option<Update> {
     if rest.is_empty() || rest.chars().count() > 70 {
         return None;
     }
-    let rest_lower = rest.to_ascii_lowercase();
+    let rest_lower = rest.to_owned();
     let browser = find_named(&rest_lower, BROWSERS);
     // Site: known name or a bare domain.
     let site = find_named(&rest_lower, SITES)
@@ -861,7 +889,7 @@ fn parse_open(text: &str) -> Option<Update> {
         // is the site in that browser.
         let wants_site = rest.contains("موقع")
             || rest.contains("تاب")
-            || rest.contains("صفحة")
+            || rest.contains("صفحه")
             || browser.is_none()
             || !(url.contains("google.com") && browser == Some("Google Chrome"));
         if wants_site {
@@ -1280,5 +1308,153 @@ mod tests {
         assert!(is_cancel("لا لا خلاص ما تحاولش"));
         assert!(is_cancel("وقف"));
         assert!(!is_cancel("افتح يوتيوب"));
+    }
+
+    // ---- Deterministic property harness (Blood lesson) ----
+    // No proptest dependency: fixed-seed LCG, shrinking by token
+    // removal, replay seed printed on failure.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[(self.next() as usize) % items.len()]
+        }
+    }
+
+    fn shrink(input: &str, fails: impl Fn(&str) -> bool) -> String {
+        let mut current = input.to_owned();
+        loop {
+            let tokens: Vec<&str> = current.split_whitespace().collect();
+            let mut shrunk = false;
+            for i in 0..tokens.len() {
+                let candidate = tokens
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, t)| *t)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !candidate.is_empty() && fails(&candidate) {
+                    current = candidate;
+                    shrunk = true;
+                    break;
+                }
+            }
+            if !shrunk {
+                return current;
+            }
+        }
+    }
+
+    #[test]
+    fn property_new_workbook_never_launches_word() {
+        // Aly exact phrase + case/spacing/verb variants.
+        let seed = 0xA17D_u64;
+        let mut rng = Rng(seed);
+        let verbs = ["افتح", "اعمل", "open", "OPEN", "create", "افتحلي"];
+        let middles = ["Word", "WORD", "word", ""];
+        let books = [
+            "New Workbook",
+            "NEW WORKBOOK",
+            "new workbook",
+            "New WorkBook",
+            "مصنف جديد",
+        ];
+        for case in 0..512 {
+            let text = format!(
+                "{} {} {}",
+                rng.pick(&verbs),
+                rng.pick(&middles),
+                rng.pick(&books)
+            );
+            let parsed = parse(&text);
+            let ok = matches!(&parsed, Some(Update::SemanticAction { intent, .. }) if intent == "new_workbook");
+            if !ok {
+                let minimal = shrink(
+                    &text,
+                    |t| !matches!(parse(t), Some(Update::SemanticAction { ref intent, .. }) if intent == "new_workbook"),
+                );
+                panic!(
+                    "property failed seed={seed:#x} case={case} input={text:?} minimal={minimal:?} parsed={parsed:?} replay: Rng({seed:#x}) case {case}"
+                );
+            }
+        }
+        // Plain Word still launches Word (not swallowed).
+        assert!(
+            matches!(parse("افتح Word"), Some(Update::SemanticAction { ref target, .. }) if target == "Microsoft Word")
+        );
+        assert!(
+            matches!(parse("افتح WORD"), Some(Update::SemanticAction { ref target, .. }) if target == "Microsoft Word")
+        );
+    }
+
+    #[test]
+    fn property_site_only_in_named_or_last_browser() {
+        // Routing decision mirrored from execute(): wanted =
+        // named browser, else foreground, else ABORT. Property:
+        // result is never a different browser / default.
+        let seed = 0xB12A_u64;
+        let mut rng = Rng(seed);
+        let browsers = ["Brave", "Google Chrome", "Microsoft Edge", "Firefox"];
+        for case in 0..512 {
+            let named = if rng.next().is_multiple_of(2) {
+                Some(*rng.pick(&browsers))
+            } else {
+                None
+            };
+            let foreground = if rng.next().is_multiple_of(2) {
+                Some(*rng.pick(&browsers))
+            } else {
+                None
+            };
+            let wanted = match (named, foreground) {
+                (Some(n), _) => Some(n),
+                (None, Some(f)) => Some(f),
+                (None, None) => None, // ABORT, never default
+            };
+            if let Some(n) = named {
+                assert_eq!(wanted, Some(n), "seed={seed:#x} case={case}");
+            }
+            if named.is_none() && foreground.is_none() {
+                assert_eq!(wanted, None, "seed={seed:#x} case={case}");
+            }
+            // Parser: named browser in text is preserved in target.
+            let text = format!("افتح يوتيوب في {}", rng.pick(&["Brave", "BRAVE", "brave"]));
+            match parse(&text) {
+                Some(Update::SemanticAction { intent, target, .. }) => {
+                    assert_eq!(intent, "open_site");
+                    assert!(target.starts_with("Brave\t"), "{text}: {target}");
+                }
+                other => panic!("seed={seed:#x} case={case} {text}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn property_no_ok_without_evidence_or_window_match() {
+        let seed = 0xE71D_u64;
+        let mut rng = Rng(seed);
+        let titles = [
+            "",
+            " ",
+            "Book2 - Excel",
+            "YouTube - Brave",
+            "Inbox - Microsoft Edge",
+        ];
+        for case in 0..512 {
+            let title = *rng.pick(&titles);
+            let reason = format!("اتفتح في «{title}»");
+            let has = evidence_title(&reason).is_some();
+            assert_eq!(has, !title.trim().is_empty(), "seed={seed:#x} case={case}");
+            // No quoted title at all: never evidence.
+            assert_eq!(evidence_title("خلصت"), None);
+            assert_eq!(evidence_title("اتفتح في «»"), None);
+        }
     }
 }

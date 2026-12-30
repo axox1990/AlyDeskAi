@@ -11,6 +11,7 @@ use tokio::{
 
 mod app_memory;
 mod canvas;
+mod effects;
 mod gate;
 mod instant;
 mod motion;

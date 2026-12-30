@@ -612,11 +612,26 @@ impl Owner {
                 Ok(ResultMsg::Executed { .. }) => ("خطوة اتنفذت", "من غير دليل بصري".into()),
                 Err(error) => ("خطوة فشلت", error.to_string()),
             };
-            self.task_state.record_step(step, &outcome);
+            // Evidence before counter: verified_steps moves only
+            // with a quoted observed title/tab/workbook; anything
+            // else is an abort with evidence, never a silent ✅.
+            let evidence = match &result {
+                Ok(ResultMsg::Verified(ev)) => match &ev.verdict {
+                    crate::models::Verdict::Confirmed { reason } => {
+                        instant::evidence_title(reason).map(str::to_owned)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let verified_now = self
+                .task_state
+                .record_outcome(step, evidence.as_deref(), None);
             if self.instant_turn {
+                let mark = if verified_now { "✅" } else { "⚠️" };
                 let _ = self
                     .events
-                    .send(SessionEvent::Note(format!("✅ {outcome}")));
+                    .send(SessionEvent::Note(format!("{mark} {outcome}")));
             }
         }
         self.renew_dialogue_deadline();
