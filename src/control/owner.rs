@@ -135,6 +135,9 @@ pub(super) struct Owner {
     /// through speech recognition. Only typed instant URLs may skip
     /// review (see `gate::instant_url_downgrade`).
     instant_owner_typed: bool,
+    /// One slow-model recovery queued after fast verification failure.
+    slow_recovery: Option<String>,
+    slow_intervention_used: bool,
     audio_queue: VecDeque<Vec<i16>>,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
@@ -193,6 +196,8 @@ impl Owner {
             review_observation: None,
             instant_turn: false,
             instant_owner_typed: false,
+            slow_recovery: None,
+            slow_intervention_used: false,
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,

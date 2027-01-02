@@ -4,6 +4,7 @@
 //! — including windows Aly opened himself — and handed to the model
 //! as structured context on every command. Local JSON only, atomic
 //! write, no secrets (secret-looking commands are not recorded).
+#[cfg(not(test))]
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -33,8 +34,18 @@ pub(super) struct TaskState {
     pub verified_steps: u64,
     #[serde(default)]
     pub aborted_steps: u64,
+    /// Dual-speed controller state (SkyCUA lesson): consecutive
+    /// unverified steps = stalled progress; last route + short plan
+    /// handed from slow intervention to subsequent fast steps.
+    #[serde(skip)]
+    pub consecutive_failures: u32,
+    #[serde(default)]
+    pub last_route: Option<String>,
+    #[serde(default)]
+    pub slow_plan: Option<String>,
 }
 
+#[cfg(not(test))]
 fn store_path() -> Option<PathBuf> {
     crate::keys::config_dir().map(|dir| dir.join("task-state.json"))
 }
@@ -143,6 +154,9 @@ pub(super) fn workbook_of(window: Option<&WindowInfo>) -> Option<String> {
 
 impl TaskState {
     pub(super) fn load() -> Self {
+        #[cfg(test)]
+        return Self::default();
+        #[cfg(not(test))]
         store_path()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -228,9 +242,11 @@ impl TaskState {
             _ => false,
         };
         if matched {
+            self.consecutive_failures = 0;
             self.verified_steps += 1;
             self.record_step(step, evidence.unwrap_or_default());
         } else {
+            self.consecutive_failures += 1;
             self.aborted_steps += 1;
             self.record_step(
                 step,
@@ -275,6 +291,15 @@ impl TaskState {
         }
         if let (Some(step), Some(result)) = (&self.last_step, &self.last_result) {
             lines.push(format!("- آخر خطوة: {step} ← نتيجتها المؤكدة: {result}"));
+        }
+        if let Some(route) = &self.last_route {
+            lines.push(format!(
+                "- مسار السرعة: {route} (فشل متتالي: {})",
+                self.consecutive_failures
+            ));
+        }
+        if let Some(plan) = &self.slow_plan {
+            lines.push(format!("- خطة قصيرة من التدخل البطيء: {plan}"));
         }
         lines.push("]".to_owned());
         format!("{}\n", lines.join("\n"))

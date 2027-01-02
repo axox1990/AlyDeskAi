@@ -17,6 +17,7 @@ mod instant;
 mod motion;
 mod native;
 mod owner;
+mod router;
 mod task_state;
 mod work;
 
